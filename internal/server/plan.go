@@ -56,17 +56,23 @@ func colorDelta(h1, h2 string) (float64, bool) {
 	return math.Sqrt((l1-l2)*(l1-l2) + (a1-a2)*(a1-a2) + (b1-b2)*(b1-b2)), true
 }
 
-// StockMatch is one filament in stock that could stand in for a required one.
+// StockMatch is one filament in stock that could serve for a required one.
 type StockMatch struct {
 	Detail    string  `json:"detail"`
 	ColorHex  string  `json:"color_hex"`
 	ColorName string  `json:"color_name"`
 	DeltaE    int     `json:"delta_e"`
-	Closeness string  `json:"closeness"` // close | similar
+	Closeness string  `json:"closeness"` // exact (the kit's own filament) | close | similar
 	Status    string  `json:"status"`    // yes | refill | split | short | unweighed
 	HaveG     int     `json:"have_g"`    // weighed stock of this filament
 	Use       *Spool  `json:"use"`       // the roll to fetch, when one covers the job
 	Rolls     []Spool `json:"rolls"`
+}
+
+// KitRef ties a requirement to the store filament the model's kit names.
+type KitRef struct {
+	makerworld.KitFilament
+	PairedBy string `json:"paired_by"` // tag | name | elimination
 }
 
 type Requirement struct {
@@ -74,29 +80,76 @@ type Requirement struct {
 	ColorHex  string       `json:"color_hex"`
 	ColorName string       `json:"color_name"`
 	Grams     int          `json:"grams"`
+	Kit       *KitRef      `json:"kit"`
 	Status    string       `json:"status"` // best match's status, or "missing"
 	ShortG    int          `json:"short_g"`
 	Matches   []StockMatch `json:"matches"`
 }
 
-var statusRank = map[string]int{"yes": 0, "refill": 1, "split": 2, "short": 3, "unweighed": 4}
+var (
+	statusRank = map[string]int{"yes": 0, "refill": 1, "split": 2, "short": 3, "unweighed": 4}
+	closeRank  = map[string]int{"exact": 0, "close": 1, "similar": 1}
+)
 
 func typeMatches(sp *Spool, typ string) bool {
 	return strings.EqualFold(sp.Material, typ) || strings.EqualFold(sp.Detail, typ) ||
 		strings.HasPrefix(strings.ToLower(sp.Detail), strings.ToLower(typ)+" ")
 }
 
-// planRequirement finds stock for one required filament.
-func planRequirement(typ, colorHex string, grams int, stock []Spool) Requirement {
-	req := Requirement{Type: typ, ColorHex: colorHex, ColorName: ColorName(colorHex + "ff"), Grams: grams,
-		Status: "missing", ShortG: grams, Matches: []StockMatch{}}
-	groups := map[string]*StockMatch{}
-	for _, sp := range stock {
-		if len(sp.ColorHex) < 6 || !typeMatches(&sp, typ) {
+func hasCode(sp *Spool, code string) bool {
+	return code != "" && strings.EqualFold(sp.VariantID, code)
+}
+
+// rollStatus says how well a set of rolls of one filament covers grams.
+func rollStatus(rolls []Spool, grams int) (status string, haveG int, use *Spool) {
+	var spoolOK, refillOK *Spool
+	weighed := false
+	for i := range rolls {
+		r := &rolls[i]
+		if r.RemainingG == nil {
 			continue
 		}
-		d, ok := colorDelta(colorHex, sp.ColorHex[:6])
-		if !ok || d > deltaSimilar {
+		weighed = true
+		haveG += *r.RemainingG
+		if *r.RemainingG < grams {
+			continue
+		}
+		// Prefer the emptiest roll that still covers the job.
+		if r.Form == "spool" && (spoolOK == nil || *r.RemainingG < *spoolOK.RemainingG) {
+			spoolOK = r
+		}
+		if r.Form == "refill" && (refillOK == nil || *r.RemainingG < *refillOK.RemainingG) {
+			refillOK = r
+		}
+	}
+	switch {
+	case spoolOK != nil:
+		return "yes", haveG, spoolOK
+	case refillOK != nil:
+		return "refill", haveG, refillOK
+	case haveG >= grams && grams > 0:
+		return "split", haveG, nil
+	case weighed:
+		return "short", haveG, nil
+	}
+	return "unweighed", haveG, nil
+}
+
+// planRequirement finds stock for one required filament. With a kit
+// filament, rolls carrying its code are the exact match and come first;
+// other rolls of the same material and a near colour are offered as
+// substitutes.
+func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool) Requirement {
+	req := Requirement{Type: typ, ColorHex: colorHex, ColorName: ColorName(colorHex + "ff"), Grams: grams,
+		Kit: kit, Status: "missing", ShortG: grams, Matches: []StockMatch{}}
+	groups := map[string]*StockMatch{}
+	for _, sp := range stock {
+		exact := kit != nil && hasCode(&sp, kit.Code)
+		d, ok := 0.0, false
+		if len(sp.ColorHex) >= 6 {
+			d, ok = colorDelta(colorHex, sp.ColorHex[:6])
+		}
+		if !exact && (!ok || d > deltaSimilar || !typeMatches(&sp, typ)) {
 			continue
 		}
 		k := strings.ToLower(sp.Detail) + "|" + sp.ColorHex
@@ -109,45 +162,20 @@ func planRequirement(typ, colorHex string, grams int, stock []Spool) Requirement
 			}
 			groups[k] = g
 		}
+		if exact {
+			g.Closeness = "exact"
+		}
 		g.Rolls = append(g.Rolls, sp)
 	}
 	for _, g := range groups {
-		var spoolOK, refillOK *Spool
-		weighed := false
-		for i := range g.Rolls {
-			r := &g.Rolls[i]
-			if r.RemainingG == nil {
-				continue
-			}
-			weighed = true
-			g.HaveG += *r.RemainingG
-			if *r.RemainingG < grams {
-				continue
-			}
-			// Prefer the emptiest roll that still covers the job.
-			if r.Form == "spool" && (spoolOK == nil || *r.RemainingG < *spoolOK.RemainingG) {
-				spoolOK = r
-			}
-			if r.Form == "refill" && (refillOK == nil || *r.RemainingG < *refillOK.RemainingG) {
-				refillOK = r
-			}
-		}
-		switch {
-		case spoolOK != nil:
-			g.Status, g.Use = "yes", spoolOK
-		case refillOK != nil:
-			g.Status, g.Use = "refill", refillOK
-		case g.HaveG >= grams && grams > 0:
-			g.Status = "split"
-		case weighed:
-			g.Status = "short"
-		default:
-			g.Status = "unweighed"
-		}
+		g.Status, g.HaveG, g.Use = rollStatus(g.Rolls, grams)
 		req.Matches = append(req.Matches, *g)
 	}
 	sort.Slice(req.Matches, func(i, j int) bool {
 		a, b := req.Matches[i], req.Matches[j]
+		if closeRank[a.Closeness] != closeRank[b.Closeness] {
+			return closeRank[a.Closeness] < closeRank[b.Closeness]
+		}
 		if statusRank[a.Status] != statusRank[b.Status] {
 			return statusRank[a.Status] < statusRank[b.Status]
 		}
@@ -166,6 +194,134 @@ func planRequirement(typ, colorHex string, grams int, stock []Spool) Requirement
 	}
 	return req
 }
+
+// ---- tying kit filaments to the model's colours ----
+
+// The kit lists store filaments by name and code but without a colour
+// value, and the profiles list colours and grams without a code. A kit
+// filament that is in stock has a tag colour; for the rest a colour is
+// guessed from the words of its name.
+var nameColors = map[string]string{
+	"black": "000000", "charcoal": "3a3a3a", "white": "ffffff", "ivory": "f2ead8", "gray": "808080", "grey": "808080",
+	"silver": "c0c0c0", "ash": "b4b4ac", "red": "c81e1e", "scarlet": "d2281e", "crimson": "b41428", "maroon": "7a1f2b",
+	"orange": "ff8c1e", "yellow": "f5d21e", "lemon": "f5e650", "gold": "d4af37", "green": "28a03c", "grass": "5ab43c",
+	"lime": "a0dc28", "olive": "6b7a2a", "teal": "008c8c", "cyan": "00bee6", "turquoise": "28c8be", "blue": "1e5adc",
+	"navy": "141e64", "sky": "6ec1f0", "purple": "7832aa", "violet": "6e3cb4", "lilac": "b496dc", "lavender": "b4a0dc",
+	"magenta": "dc28a0", "pink": "fa96be", "sakura": "f5b6cd", "brown": "78502c", "terracotta": "b4553a",
+	"beige": "e1cda5", "latte": "c8aa82", "caramel": "a86a32", "cocoa": "6f4e37", "bronze": "8c6e3c", "copper": "b87333",
+	"sand": "d8c8a0", "khaki": "b4aa78", "cream": "f0e6c8",
+}
+
+func nameHex(name string) string {
+	words := strings.Fields(strings.ToLower(name))
+	for i := len(words) - 1; i >= 0; i-- { // "Jade White" is a white
+		h, ok := nameColors[words[i]]
+		if !ok {
+			continue
+		}
+		scale := 1.0
+		for _, w := range words[:i] {
+			if w == "dark" {
+				scale = 0.7
+			}
+		}
+		raw, _ := hex.DecodeString(h)
+		for j := range raw {
+			raw[j] = byte(float64(raw[j]) * scale)
+		}
+		return hex.EncodeToString(raw)
+	}
+	return ""
+}
+
+type reqKey struct{ typ, color string }
+
+// pairKit decides which kit filament each required colour is. It returns,
+// per requirement index, the kit index and how the pair was made.
+func pairKit(keys []reqKey, kits []makerworld.KitFilament, stock []Spool) map[int]KitRef {
+	const none = 1000.0
+	cost := make([][]float64, len(kits))
+	by := make([]string, len(kits))
+	for i, k := range kits {
+		kitHex, limit := nameHex(k.Name), 50.0
+		by[i] = "name"
+		for _, sp := range stock {
+			if hasCode(&sp, k.Code) && len(sp.ColorHex) >= 6 {
+				kitHex, limit, by[i] = sp.ColorHex[:6], 15.0, "tag"
+				break
+			}
+		}
+		cost[i] = make([]float64, len(keys))
+		for j, key := range keys {
+			cost[i][j] = none
+			if d, ok := colorDelta(kitHex, key.color); ok && d <= limit {
+				cost[i][j] = d
+			}
+		}
+	}
+	// Cheapest assignment overall, so one ambiguous colour cannot steal
+	// another's partner. The lists are a handful long, so try them all.
+	best, bestCost := make([]int, len(kits)), math.Inf(1)
+	cur, used := make([]int, len(kits)), make([]bool, len(keys))
+	var walk func(i int, total float64)
+	walk = func(i int, total float64) {
+		if total >= bestCost {
+			return
+		}
+		if i == len(kits) {
+			bestCost = total
+			copy(best, cur)
+			return
+		}
+		for j := range keys {
+			if !used[j] && cost[i][j] < none {
+				used[j], cur[i] = true, j
+				walk(i+1, total+cost[i][j])
+				used[j] = false
+			}
+		}
+		cur[i] = -1
+		walk(i+1, total+none)
+	}
+	if len(kits) <= 8 && len(keys) <= 8 {
+		walk(0, 0)
+	} else {
+		for i := range best {
+			best[i] = -1
+		}
+	}
+	out := map[int]KitRef{}
+	taken := map[int]bool{}
+	var freeKits []int
+	for i, j := range best {
+		if j >= 0 {
+			out[j] = KitRef{kits[i], by[i]}
+			taken[j] = true
+		} else {
+			freeKits = append(freeKits, i)
+		}
+	}
+	var freeReqs []int
+	for j := range keys {
+		if !taken[j] {
+			freeReqs = append(freeReqs, j)
+		}
+	}
+	if len(freeKits) == 1 && len(freeReqs) == 1 {
+		out[freeReqs[0]] = KitRef{kits[freeKits[0]], "elimination"}
+	}
+	return out
+}
+
+// KitExtra is a kit filament that could not be tied to one of the selected
+// profiles' colours, so how much of it is needed is unknown.
+type KitExtra struct {
+	makerworld.KitFilament
+	HaveG int     `json:"have_g"`
+	Rolls []Spool `json:"rolls"`
+}
+
+// ---- profiles ----
 
 var partRe = regexp.MustCompile(`(?:^|[^\d.])(\d{1,2})\s*/\s*(\d{1,2})(?:[^\d.]|$)`)
 
@@ -258,9 +414,8 @@ func (s *Server) handleMakerworld(w http.ResponseWriter, r *http.Request) {
 	}
 	// The same filament often appears in several profiles (a model split
 	// into "part 1" and "part 2"), so add them up before matching.
-	type key struct{ typ, color string }
-	need := map[key]float64{}
-	order := []key{}
+	need := map[reqKey]float64{}
+	keys := []reqKey{}
 	profiles := []planProfile{}
 	for _, p := range design.Profiles {
 		profiles = append(profiles, planProfile{p, selected[p.ID]})
@@ -268,20 +423,46 @@ func (s *Server) handleMakerworld(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, f := range p.Filaments {
-			k := key{strings.ToUpper(f.Type), f.ColorHex}
+			k := reqKey{strings.ToUpper(f.Type), f.ColorHex}
 			if _, seen := need[k]; !seen {
-				order = append(order, k)
+				keys = append(keys, k)
 			}
 			need[k] += f.UsedG
 		}
 	}
+	pairs := pairKit(keys, design.KitFilaments, stock)
 	reqs := []Requirement{}
-	for _, k := range order {
-		reqs = append(reqs, planRequirement(k.typ, k.color, int(math.Ceil(need[k])), stock))
+	paired := map[string]bool{}
+	for j, k := range keys {
+		var kit *KitRef
+		if ref, ok := pairs[j]; ok {
+			kit = &ref
+			paired[ref.SKU] = true
+		}
+		reqs = append(reqs, planRequirement(k.typ, k.color, int(math.Ceil(need[k])), kit, stock))
 	}
 	sort.SliceStable(reqs, func(i, j int) bool { return reqs[i].Grams > reqs[j].Grams })
+
+	extras := []KitExtra{}
+	for _, k := range design.KitFilaments {
+		if paired[k.SKU] {
+			continue
+		}
+		e := KitExtra{KitFilament: k, Rolls: []Spool{}}
+		for _, sp := range stock {
+			if hasCode(&sp, k.Code) {
+				e.Rolls = append(e.Rolls, sp)
+				if sp.RemainingG != nil {
+					e.HaveG += *sp.RemainingG
+				}
+			}
+		}
+		extras = append(extras, e)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"design":       map[string]any{"id": design.ID, "title": design.Title, "url": design.URL},
+		"kit":          design.Kit,
+		"kit_extras":   extras,
 		"profiles":     profiles,
 		"requirements": reqs,
 	})

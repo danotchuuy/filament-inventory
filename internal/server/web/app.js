@@ -159,6 +159,8 @@ async function find() {
 // ---------- check a MakerWorld model ----------
 let modelState = { url: '', profiles: null, data: null };
 const hexSw = hex => `<span class="sw" style="background:${css(hex)}"></span>`;
+const kitName = k => `${k.product} ${k.name}${k.color_code ? ` (${k.color_code})` : ''}`;
+const link = (url, text) => /^https:\/\//.test(url || '') ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
 const rollsFor = g => { const n = Math.ceil(g / 1000); return `${n} × 1 kg roll${n > 1 ? 's' : ''}`; };
 async function loadModel() {
   let path = 'makerworld?url=' + encodeURIComponent(modelState.url);
@@ -174,17 +176,26 @@ function modelResult(d) {
   const reqRow = r => {
     const m = r.matches[0], [cls, text] = label[r.status];
     const detail = !m ? `Nothing within reach of this colour in ${esc(r.type)}`
-      : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness} colour</span><br>` +
+      : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness === 'exact' ? 'the kit filament' : m.closeness + ' colour'}</span><br>` +
         (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left)</span>`
           : `<span class="muted">${m.have_g} g weighed across ${m.rolls.length} roll${m.rolls.length > 1 ? 's' : ''}</span>`);
     const more = r.matches.slice(1, 4).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} (${o.have_g} g)`).join(' &nbsp; ');
-    return `<tr><td>${hexSw(r.color_hex)}${esc(r.type)} <span class="muted">${esc(r.color_name)} #${esc(r.color_hex)}</span></td>
+    const calls = r.kit ? `${link(r.kit.url, kitName(r.kit))} <span class="muted">${esc(r.kit.code)} · #${esc(r.color_hex)}</span>`
+      : `${esc(r.type)} <span class="muted">${esc(r.color_name)} #${esc(r.color_hex)}</span>`;
+    return `<tr><td>${hexSw(r.color_hex)}${calls}</td>
       <td class="num">${r.grams} g</td><td class="verdict ${cls}" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
       <td>${detail}${more ? `<div class="muted" style="margin-top:4px">Also: ${more}</div>` : ''}</td></tr>`;
   };
   const order = d.requirements.filter(r => r.short_g > 0);
-  const orderText = order.map(r => `${r.type} ${r.color_name} (#${r.color_hex}): ${r.short_g} g needed, ${rollsFor(r.short_g)}`).join('\n');
-  return `<div class="panel"><h2><a href="${esc(d.design.url)}" target="_blank" rel="noopener noreferrer">${esc(d.design.title)}</a></h2>
+  const extraOrder = d.kit_extras.filter(k => !k.rolls.length);
+  const orderText = order.map(r => `${r.kit ? `${kitName(r.kit)} [${r.kit.code}]` : `${r.type} ${r.color_name} (#${r.color_hex})`}: ${r.short_g} g needed, ${rollsFor(r.short_g)}`)
+    .concat(extraOrder.map(k => `${kitName(k)} [${k.code}]: amount not known`)).join('\n');
+  const extras = d.kit_extras.length ? `<h3>Kit filaments not tied to a colour above</h3>
+    <table>${d.kit_extras.map(k => `<tr><td>${link(k.url, kitName(k))} <span class="muted">${esc(k.code)}</span></td>
+      <td>${k.rolls.length ? `In stock: ${k.have_g} g weighed, ${k.rolls.map(where).join('; ')}` : '<span class="verdict no" style="font-size:14px">Not in stock</span>'}</td></tr>`).join('')}</table>
+    <p class="muted">The selected profiles list more or fewer colours than the kit, so the amount needed of these is not known.</p>` : '';
+  return `<div class="panel"><h2>${link(d.design.url, d.design.title)}</h2>
+    ${d.kit ? `<p>Ready-to-build kit: ${link(d.kit.url, d.kit.title)} <span class="muted">${esc(d.kit.sku)}</span></p>` : ''}
     <h3>Print profiles to include</h3>
     ${d.profiles.map(p => `<label style="display:block;color:var(--text);font-size:14px"><input type="checkbox" class="m-prof" value="${p.id}" ${p.selected ? 'checked' : ''}>
       ${esc(p.title)} <span class="muted">${esc(p.printer)} · ${Math.round(p.weight_g)} g · ${p.filaments.length} filament${p.filaments.length === 1 ? '' : 's'}</span></label>`).join('')}
@@ -192,8 +203,11 @@ function modelResult(d) {
     <div class="panel"><h2>Filament needed</h2>
     ${d.requirements.length ? `<table><thead><tr><th>Model calls for</th><th class="num">Needed</th><th>Stock</th><th>Best match</th></tr></thead>
       <tbody>${d.requirements.map(reqRow).join('')}</tbody></table>` : '<div class="empty">Select at least one profile.</div>'}
-    <p class="muted">Colours are the ones the designer sliced with, so stock is matched by nearness. Check the swatches before trusting a match.</p></div>
-    ${d.requirements.length ? `<div class="panel"><h2>To order</h2>${order.length
+    ${extras}
+    <p class="muted">${d.requirements.some(r => r.kit)
+      ? 'Named filaments come from the model\'s kit list and are matched to stock by the code on the spool\'s tag. Each is tied to a sliced colour by tag colour or by its name, so check the swatch beside it makes sense.'
+      : 'Colours are the ones the designer sliced with, so stock is matched by nearness. Check the swatches before trusting a match.'}</p></div>
+    ${d.requirements.length ? `<div class="panel"><h2>To order</h2>${order.length + extraOrder.length
       ? `<pre id="m-order" style="white-space:pre-wrap;margin:0 0 10px">${esc(orderText)}</pre><button id="m-copy">Copy list</button>`
       : '<div class="verdict yes">Nothing. Stock covers every filament.</div>'}</div>` : ''}`;
 }

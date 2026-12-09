@@ -224,11 +224,12 @@ func (s *Server) handleLast(w http.ResponseWriter, r *http.Request) {
 // few fields and runs it through the same path a real scan takes.
 func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TrayUID  string `json:"tray_uid"` // blank makes a new spool
-		Detail   string `json:"detail"`
-		ColorHex string `json:"color_hex"` // RRGGBB or RRGGBBAA
-		NominalG int    `json:"nominal_g"`
-		GrossG   *int   `json:"gross_g"`
+		TrayUID   string `json:"tray_uid"`   // blank makes a new spool
+		VariantID string `json:"variant_id"` // e.g. A00-K0
+		Detail    string `json:"detail"`
+		ColorHex  string `json:"color_hex"` // RRGGBB or RRGGBBAA
+		NominalG  int    `json:"nominal_g"`
+		GrossG    *int   `json:"gross_g"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -253,7 +254,7 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 	material, _, _ := strings.Cut(req.Detail, " ")
 	dump, err := bambu.Encode(bambu.Tag{
 		TagUID: req.TrayUID[:min(8, len(req.TrayUID))], TrayUID: req.TrayUID,
-		Material: material, Detail: req.Detail, ColorHex: strings.ToLower(req.ColorHex),
+		VariantID: req.VariantID, Material: material, Detail: req.Detail, ColorHex: strings.ToLower(req.ColorHex),
 		NominalG: req.NominalG, DiameterMM: 1.75, LengthM: req.NominalG * 330 / 1000,
 		DryTempC: 55, DryHours: 8, BedTempC: 60, HotendMinC: 190, HotendMaxC: 230,
 		ProducedAt: time.Now().Format("2006-01-02 15:04"),

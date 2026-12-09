@@ -36,17 +36,40 @@ type Profile struct {
 	Filaments []Filament `json:"filaments"`
 }
 
+// Kit is the "ready to build" pack some models link to in the Bambu store.
+type Kit struct {
+	Title string `json:"title"`
+	SKU   string `json:"sku"`
+	URL   string `json:"url"`
+}
+
+// KitFilament is one specific store filament the model's parts list names.
+type KitFilament struct {
+	SKU       string `json:"sku"`        // A01-R2-1.75-1000-SPLFREE
+	Code      string `json:"code"`       // A01-R2: the variant id a spool's RFID tag carries
+	Product   string `json:"product"`    // PLA Matte
+	Name      string `json:"name"`       // Matte Terracotta
+	ColorCode string `json:"color_code"` // 11203
+	Variant   string `json:"variant"`    // Refill / 1kg
+	Quantity  int    `json:"quantity"`
+	URL       string `json:"url"`
+}
+
 type Design struct {
-	ID       int64     `json:"id"`
-	Title    string    `json:"title"`
-	URL      string    `json:"url"`
-	Profiles []Profile `json:"profiles"`
+	ID           int64         `json:"id"`
+	Title        string        `json:"title"`
+	URL          string        `json:"url"`
+	Profiles     []Profile     `json:"profiles"`
+	Kit          *Kit          `json:"kit"`
+	KitFilaments []KitFilament `json:"kit_filaments"`
 }
 
 var (
 	modelRe   = regexp.MustCompile(`/models/(\d+)`)
 	profileRe = regexp.MustCompile(`profileId-(\d+)`)
 	hexRe     = regexp.MustCompile(`^[0-9a-f]{6}$`)
+	skuRe     = regexp.MustCompile(`^([A-Za-z]\d{2}-[A-Za-z0-9]{2})-`)
+	bomRe     = regexp.MustCompile(`^(.*?)\s*\((\d+)\)\s*(?:/\s*(.*))?$`)
 )
 
 // ParseURL pulls the model id, and the profile id if the link names one,
@@ -97,7 +120,41 @@ func (n *num) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+type apiBom struct {
+	SKU         string `json:"sku"`
+	Title       string `json:"title"`
+	ParentTitle string `json:"parentTitle"`
+	Quantity    int    `json:"quantity"`
+	URL         string `json:"url"`
+}
+
+// storeURL keeps a link only if it points at the Bambu store over https;
+// the value comes from someone else's server and ends up as a link on our page.
+func storeURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || (u.Hostname() != "bambulab.com" && !strings.HasSuffix(u.Hostname(), ".bambulab.com")) {
+		return ""
+	}
+	return u.String()
+}
+
+func kitFilament(b apiBom) KitFilament {
+	k := KitFilament{SKU: b.SKU, Product: strings.TrimSpace(b.ParentTitle), Name: strings.TrimSpace(b.Title),
+		Quantity: max(b.Quantity, 1), URL: storeURL(b.URL)}
+	if m := skuRe.FindStringSubmatch(b.SKU); m != nil {
+		k.Code = strings.ToUpper(m[1])
+	}
+	if m := bomRe.FindStringSubmatch(k.Name); m != nil {
+		k.Name, k.ColorCode, k.Variant = m[1], m[2], strings.TrimSpace(m[3])
+	}
+	return k
+}
+
 type apiDesign struct {
+	Extension struct {
+		Boms          []apiBom `json:"boms"`
+		BomsFilaments []apiBom `json:"boms_of_filaments"`
+	} `json:"designExtension"`
 	ID                int64  `json:"id"`
 	Title             string `json:"title"`
 	Slug              string `json:"slug"`
@@ -148,6 +205,14 @@ func (c *Client) Design(ctx context.Context, id int64) (*Design, error) {
 	d := &Design{ID: a.ID, Title: a.Title, URL: fmt.Sprintf("%s/en/models/%d", DefaultBaseURL, id), Profiles: []Profile{}}
 	if a.Slug != "" {
 		d.URL += "-" + url.PathEscape(a.Slug)
+	}
+	d.KitFilaments = []KitFilament{}
+	for _, b := range a.Extension.BomsFilaments {
+		d.KitFilaments = append(d.KitFilaments, kitFilament(b))
+	}
+	if len(a.Extension.Boms) > 0 {
+		b := a.Extension.Boms[0]
+		d.Kit = &Kit{Title: strings.TrimSpace(b.Title), SKU: b.SKU, URL: storeURL(b.URL)}
 	}
 	for _, in := range a.Instances {
 		p := Profile{

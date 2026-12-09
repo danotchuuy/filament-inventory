@@ -34,7 +34,12 @@ func TestDesign(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(`{"id":42,"title":"Clock","slug":"clock","defaultInstanceId":2,"instances":[
+		w.Write([]byte(`{"id":42,"title":"Clock","slug":"clock","defaultInstanceId":2,
+		 "designExtension":{"boms":[{"sku":"B-ZH131","title":"Clock kit","url":"https://store.bambulab.com/products/clock?id=1"}],
+		  "boms_of_filaments":[
+		   {"sku":"A01-R2-1.75-1000-SPLFREE","title":"Matte Terracotta (11203) / Refill / 1kg","parentTitle":"PLA Matte","quantity":1,"url":"https://store.bambulab.com/products/pla-matte?id=4"},
+		   {"sku":"odd","title":"Mystery","parentTitle":"PLA","quantity":0,"url":"javascript:alert(1)"}]},
+		 "instances":[
 		 {"id":1,"title":"Part 1","weight":465,"instanceFilaments":[{"type":"PLA","color":"#B15533","usedG":"253"},{"type":"PLA","color":"bad","usedG":3.5}],
 		  "extention":{"modelInfo":{"compatibility":{"devProductName":"P1S"}}}},
 		 {"id":2,"title":"Part 2","weight":"135","instanceFilaments":null}]}`))
@@ -61,6 +66,17 @@ func TestDesign(t *testing.T) {
 	}
 	if !d.Profiles[1].Default || d.Profiles[1].WeightG != 135 {
 		t.Errorf("profile 2: %+v", d.Profiles[1])
+	}
+	if d.Kit == nil || d.Kit.SKU != "B-ZH131" || len(d.KitFilaments) != 2 {
+		t.Fatalf("kit: %+v %+v", d.Kit, d.KitFilaments)
+	}
+	want := KitFilament{SKU: "A01-R2-1.75-1000-SPLFREE", Code: "A01-R2", Product: "PLA Matte", Name: "Matte Terracotta",
+		ColorCode: "11203", Variant: "Refill / 1kg", Quantity: 1, URL: "https://store.bambulab.com/products/pla-matte?id=4"}
+	if d.KitFilaments[0] != want {
+		t.Errorf("kit filament: %+v", d.KitFilaments[0])
+	}
+	if k := d.KitFilaments[1]; k.Code != "" || k.URL != "" || k.Name != "Mystery" || k.Quantity != 1 {
+		t.Errorf("odd kit filament: %+v", k)
 	}
 	if _, err := c.Design(context.Background(), 7); err == nil {
 		t.Error("missing model did not error")

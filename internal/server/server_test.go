@@ -246,6 +246,72 @@ func TestMakerworldPlan(t *testing.T) {
 	}
 }
 
+func TestKitPlan(t *testing.T) {
+	// The kit names four store filaments; the profile slices four colours.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"id":42,"title":"Clock","defaultInstanceId":1,
+		 "designExtension":{"boms":[{"sku":"B-1","title":"Clock kit","url":"https://store.bambulab.com/products/clock"}],"boms_of_filaments":[
+		  {"sku":"A01-R2-1.75-1000-SPLFREE","title":"Matte Terracotta (11203) / Refill / 1kg","parentTitle":"PLA Matte"},
+		  {"sku":"A01-N2-1.75-1000-SPLFREE","title":"Matte Dark Brown (11801) / Refill / 1kg","parentTitle":"PLA Matte"},
+		  {"sku":"A00-K0-1.75-1000-SPLFREE","title":"Black (10101) / Refill / 1kg","parentTitle":"PLA Basic"},
+		  {"sku":"A01-W3-1.75-1000-SPLFREE","title":"Matte Bone White (11103) / Refill / 1kg","parentTitle":"PLA Matte"}]},
+		 "instances":[{"id":1,"title":"All","weight":500,"instanceFilaments":[
+		  {"type":"PLA","color":"#B15533","usedG":"257"},{"type":"PLA","color":"#7D6556","usedG":"129"},
+		  {"type":"PLA","color":"#000000","usedG":"196"},{"type":"PLA","color":"#CBC6B8","usedG":"17"}]}]}`))
+	}))
+	defer upstream.Close()
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, "")
+	srv.mw.BaseURL = upstream.URL
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() { ts.Close(); store.Close() })
+	c := client{t, ts.URL}
+	scan := func(uid, detail, variant, color string, gross int) {
+		t.Helper()
+		body := map[string]any{"tray_uid": uid, "detail": detail, "variant_id": variant, "color_hex": color, "nominal_g": 1000, "gross_g": gross}
+		if code := c.do("POST", "/api/sim/scan", body, nil); code != 200 {
+			t.Fatalf("scan: %d", code)
+		}
+	}
+	scan(uidA, "PLA Matte", "A01-R2", "b15533", 450) // the kit's terracotta, 200 g left
+	scan(uidB, "PLA Basic", "A00-D0", "7b6558", 900) // not the kit's brown, but a near colour
+	scan(uidC, "PLA Basic", "A00-K0", "000000", 900) // the kit's black
+
+	var p struct {
+		Kit          *makerworld.Kit
+		KitExtras    []KitExtra `json:"kit_extras"`
+		Requirements []Requirement
+	}
+	if code := c.do("GET", "/api/makerworld?url=42", nil, &p); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if p.Kit == nil || p.Kit.SKU != "B-1" || len(p.KitExtras) != 0 || len(p.Requirements) != 4 {
+		t.Fatalf("plan: kit %+v, extras %+v, %d requirements", p.Kit, p.KitExtras, len(p.Requirements))
+	}
+	r := map[string]Requirement{}
+	for _, q := range p.Requirements {
+		r[q.ColorHex] = q
+	}
+	// Terracotta: tied by tag colour, matched by code, 57 g short.
+	if q := r["b15533"]; q.Kit == nil || q.Kit.Code != "A01-R2" || q.Kit.PairedBy != "tag" || q.Status != "short" || q.ShortG != 57 || q.Matches[0].Closeness != "exact" {
+		t.Errorf("terracotta: %+v", q)
+	}
+	// Dark brown: tied by name. The kit filament is not in stock, so the
+	// near-coloured roll is offered as a substitute.
+	if q := r["7d6556"]; q.Kit == nil || q.Kit.Code != "A01-N2" || q.Kit.PairedBy != "name" || q.Status != "yes" || q.Matches[0].Closeness != "close" {
+		t.Errorf("dark brown: %+v", q)
+	}
+	if q := r["000000"]; q.Kit == nil || q.Kit.Code != "A00-K0" || q.Status != "yes" || q.Matches[0].Closeness != "exact" {
+		t.Errorf("black: %+v", q)
+	}
+	if q := r["cbc6b8"]; q.Kit == nil || q.Kit.Code != "A01-W3" || q.Status != "missing" || q.ShortG != 17 {
+		t.Errorf("bone white: %+v", q)
+	}
+}
+
 func TestPartSet(t *testing.T) {
 	ps := []makerworld.Profile{
 		{ID: 1, Title: "1/2 - Large Parts - X1/P1 Series - 1.0.1", Printer: "P1S"},
