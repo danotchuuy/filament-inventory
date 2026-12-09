@@ -274,6 +274,7 @@ async function purchases() {
       ${draft.invoice_id ? `<span class="muted">Invoice attached. <a href="/api/invoices/${draft.invoice_id}" target="_blank" rel="noopener">View PDF</a></span>` : ''}</div>
     <label>Or paste the invoice text here <textarea id="p-text" rows="4" placeholder="Copy the text of the invoice PDF, order e-mail or order page and paste it here">${esc(draft.text)}</textarea></label>
     <div class="row" style="margin:8px 0 14px"><button id="p-parse">Read items from text</button><span class="muted">Check what it found before saving; the reader is a best effort.</span></div>
+    ${(draft.notes || []).map(n => `<p class="muted">${esc(n)}</p>`).join('')}
     <div class="row">
       <label>Vendor <input id="p-vendor" value="${esc(draft.vendor)}" style="width:140px"></label>
       <label>Order number <input id="p-no" value="${esc(draft.order_no)}" style="width:170px"></label>
@@ -312,7 +313,10 @@ async function purchases() {
     if (o.items.length) draft.items = o.items.map(i => ({ ...i, cost: i.unit_cost_cents ? (i.unit_cost_cents / 100).toFixed(2) : '' }));
     if (o.order_no) draft.order_no = o.order_no;
     if (o.ordered_at) draft.ordered_at = o.ordered_at;
-    toast(o.items.length ? `Found ${o.items.length} line${o.items.length === 1 ? '' : 's'}. Check them before saving.` : 'No filament lines recognised. The text read from the PDF is shown; add the items by hand.');
+    if (o.vendor) draft.vendor = o.vendor;
+    if (o.currency) draft.currency = o.currency;
+    draft.notes = [o.warning, o.skipped && o.skipped.length ? 'Left out because they are not filament: ' + o.skipped.join(', ') + '.' : ''].filter(Boolean);
+    toast(o.items.length ? `Found ${o.items.length} filament line${o.items.length === 1 ? '' : 's'}. Check them before saving.` : 'No filament lines recognised. The text read from the PDF is shown; add the items by hand.');
     purchases();
   };
   $('#p-parse').onclick = guard(async () => { sync(); fill(await api('POST', 'orders/parse', { text: draft.text })); });

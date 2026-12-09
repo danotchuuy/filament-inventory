@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -414,5 +415,51 @@ Shipping $4.99`)
 	}
 	if got := ParseInvoice("nothing useful"); len(got.Items) != 0 {
 		t.Errorf("junk parsed: %+v", got)
+	}
+}
+
+// The fixture is the text of a real Bambu Lab store invoice as pdftotext
+// renders it, with the buyer's details and order numbers replaced.
+func TestParseBambuInvoice(t *testing.T) {
+	raw, err := os.ReadFile("testdata/bambu_invoice.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := ParseInvoice(string(raw))
+	if o.Vendor != "Bambu Lab" || o.OrderNo != "us000000000000000001" || o.OrderedAt != "2026-12-04" || o.Warning != "" {
+		t.Errorf("header: %q %q %q warning %q", o.Vendor, o.OrderNo, o.OrderedAt, o.Warning)
+	}
+	type row struct {
+		product, name, colorCode, code, form string
+		cost                                 int
+	}
+	want := []row{
+		{"PETG Translucent", "Clear", "32101", "G01-C0", "spool", 1295},
+		{"PLA Basic", "Cocoa Brown", "10802", "A00-N1", "spool", 1228},
+		{"PLA Basic", "Dark Gray", "10105", "A00-D3", "refill", 1023},
+		{"PLA Translucent", "Mellow Yellow", "13410", "A17-Y0", "spool", 1295},
+		{"PLA Translucent", "Blue", "13611", "A17-B1", "spool", 1295},
+		{"PLA Galaxy", "Brown", "13203", "A15-R0", "spool", 1705},
+		{"PLA Galaxy", "Green", "13503", "A15-G0", "spool", 1705},
+		{"PLA Matte", "Terracotta", "11203", "A01-R2", "refill", 1091},
+		{"PLA Matte", "Dark Brown", "11801", "A01-N2", "refill", 1091},
+		{"PLA Basic", "Black", "10101", "A00-K0", "refill", 1023},
+		{"PLA Matte", "Bone White", "11103", "A01-W3", "refill", 1091},
+		{"PLA Matte", "Mandarin Orange", "11300", "A01-A2", "refill", 1091},
+		{"PLA-CF", "Burgundy Red (gift)", "14200", "A50-R4", "spool", 0},
+	}
+	if len(o.Items) != len(want) {
+		t.Fatalf("got %d items, want %d: %+v", len(o.Items), len(want), o.Items)
+	}
+	for i, w := range want {
+		it := o.Items[i]
+		got := row{it.Product, it.Name, it.ColorCode, it.Code, it.Form, it.UnitCostCents}
+		if got != w || it.Qty != 1 || it.NominalG != 1000 {
+			t.Errorf("item %d: got %+v qty %d %d g, want %+v", i, got, it.Qty, it.NominalG, w)
+		}
+	}
+	skipped := []string{"The Alchemist's Study", "Bambu Reusable Spool × 6", "Victorian Clock Tower - A Book Nook Timepiece"}
+	if !reflect.DeepEqual(o.Skipped, skipped) {
+		t.Errorf("skipped: %q", o.Skipped)
 	}
 }

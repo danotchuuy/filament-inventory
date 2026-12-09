@@ -31,14 +31,18 @@ type OrderItem struct {
 }
 
 type Order struct {
-	ID        int64       `json:"id"`
-	Vendor    string      `json:"vendor"`
-	OrderNo   string      `json:"order_no"`
-	OrderedAt string      `json:"ordered_at"` // YYYY-MM-DD
-	Currency  string      `json:"currency"`
-	Note      string      `json:"note"`
-	InvoiceID *int64      `json:"invoice_id"` // the uploaded PDF, when there is one
-	Items     []OrderItem `json:"items"`
+	ID        int64  `json:"id"`
+	Vendor    string `json:"vendor"`
+	OrderNo   string `json:"order_no"`
+	OrderedAt string `json:"ordered_at"` // YYYY-MM-DD
+	Currency  string `json:"currency"`
+	Note      string `json:"note"`
+	InvoiceID *int64 `json:"invoice_id"` // the uploaded PDF, when there is one
+
+	// Set only on an order read from an invoice, never stored.
+	Skipped []string    `json:"skipped,omitempty"` // lines that are not filament
+	Warning string      `json:"warning,omitempty"`
+	Items   []OrderItem `json:"items"`
 }
 
 func (s *Store) Orders() ([]Order, error) {
@@ -336,6 +340,9 @@ func cents(s string) int {
 // lines. It is a best effort: the result is shown for correction before it
 // is saved.
 func ParseInvoice(text string) Order {
+	if strings.Contains(text, "SKU:") && strings.Contains(text, "Variant:") {
+		return parseBambuInvoice(text)
+	}
 	o := Order{Items: []OrderItem{}}
 	lines := strings.Split(strings.ReplaceAll(text, "\r", ""), "\n")
 	for i := range lines {
@@ -437,4 +444,145 @@ func (s *Server) handleParseInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, o)
+}
+
+// ---- Bambu Lab store invoices ----
+
+var (
+	bblHeaderRe = regexp.MustCompile(`Price\(excl\.tax\)|^\s*Product\s+Tax\s+Items\s*$|^\s*discount\s+amount\s+SubTotal\s*$`)
+	bblEndRe    = regexp.MustCompile(`^\s*Items Subtotal\b`)
+	bblAmountRe = regexp.MustCompile(`\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})`)
+	bblQtyRe    = regexp.MustCompile(`(?:^|\s)(\d{1,3})\s+\$`)
+	bblOrderRe  = regexp.MustCompile(`Order Number:\s*(\S+)`)
+	bblDateRe   = regexp.MustCompile(`Invoice Date:\s*(\d{4}-\d{2}-\d{2})`)
+	bblTotalRe  = regexp.MustCompile(`Grand total\s+\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})`)
+	cellRe      = regexp.MustCompile(`\s{2,}`)
+)
+
+// parseBambuInvoice reads the invoice PDF the Bambu Lab store issues, as
+// pdftotext -layout renders it. Each product is a block of lines set apart
+// by blank lines. Its left column holds the product name, "SKU: ..." and
+// "Variant: ...", each of which may wrap; one line of the block also carries
+// the figures: quantity, price, an optional discount, tax and subtotal.
+//
+// A roll's cost is what was paid for it: (subtotal + tax) / quantity.
+func parseBambuInvoice(text string) Order {
+	o := Order{Vendor: "Bambu Lab", Currency: "USD", Items: []OrderItem{}}
+	if m := bblOrderRe.FindStringSubmatch(text); m != nil {
+		o.OrderNo = m[1]
+	}
+	if m := bblDateRe.FindStringSubmatch(text); m != nil {
+		o.OrderedAt = m[1]
+	}
+	var blocks [][]string
+	var cur []string
+	flush := func() {
+		if len(cur) > 0 {
+			blocks = append(blocks, cur)
+		}
+		cur = nil
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+		line = strings.ReplaceAll(line, "\f", "")
+		if bblEndRe.MatchString(line) {
+			break
+		}
+		// The column headings repeat on every page, sometimes right under
+		// a product with no blank line between.
+		if strings.TrimSpace(line) == "" || bblHeaderRe.MatchString(line) {
+			flush()
+			continue
+		}
+		cur = append(cur, line)
+	}
+	flush()
+
+	paid := 0
+	for _, block := range blocks {
+		if !strings.Contains(strings.Join(block, "\n"), "SKU:") {
+			continue
+		}
+		indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+		minIndent := 1 << 30
+		for _, l := range block {
+			minIndent = min(minIndent, indent(l))
+		}
+		// Sort the left column into product, SKU and variant, and find the
+		// line with the figures.
+		var product, sku, variant []string
+		part := &product
+		qty, amounts := 1, []int(nil)
+		for _, l := range block {
+			if a := bblAmountRe.FindAllStringSubmatch(l, -1); len(a) >= 3 && amounts == nil {
+				for _, m := range a {
+					amounts = append(amounts, cents(strings.ReplaceAll(m[1], ",", "")))
+				}
+				if q := bblQtyRe.FindStringSubmatch(l); q != nil {
+					qty, _ = strconv.Atoi(q[1])
+				}
+			}
+			if indent(l) >= minIndent+8 {
+				continue // a line with only right-hand columns
+			}
+			left := cellRe.Split(strings.TrimSpace(l), 2)[0]
+			switch {
+			case strings.HasPrefix(left, "SKU:"):
+				part, left = &sku, strings.TrimSpace(strings.TrimPrefix(left, "SKU:"))
+			case strings.HasPrefix(left, "Variant:"):
+				part, left = &variant, strings.TrimSpace(strings.TrimPrefix(left, "Variant:"))
+			}
+			*part = append(*part, left)
+		}
+		gift := false
+		if len(product) > 1 && product[0] == "Gift" {
+			gift, product = true, product[1:]
+		}
+		it := OrderItem{Product: strings.Join(product, " "), SKU: strings.Join(sku, ""), Qty: max(qty, 1), NominalG: 1000}
+		v := strings.Join(variant, " ")
+		linePaid := 0
+		if n := len(amounts); n >= 3 {
+			linePaid = amounts[n-1] + amounts[n-2] // subtotal + tax
+		}
+		paid += linePaid
+		code := invSkuRe.FindStringSubmatch(it.SKU)
+		m := itemRe.FindStringSubmatch(v)
+		if code == nil || m == nil {
+			// Kits, empty spools, printer parts: not something to scan in.
+			name := it.Product
+			if it.Qty > 1 {
+				name += fmt.Sprintf(" × %d", it.Qty)
+			}
+			o.Skipped = append(o.Skipped, name)
+			continue
+		}
+		it.Code, it.Name, it.ColorCode = code[1], strings.TrimSpace(m[1]), m[2]
+		rest := strings.ToLower(m[3])
+		switch {
+		case strings.Contains(rest, "refill"):
+			it.Form = "refill"
+		case strings.Contains(rest, "spool"):
+			it.Form = "spool"
+		}
+		if k := kgRe.FindStringSubmatch(rest); k != nil {
+			f, _ := strconv.ParseFloat(k[1], 64)
+			it.NominalG = int(f*1000 + 0.5)
+		} else if g := gramRe.FindStringSubmatch(rest); g != nil {
+			it.NominalG, _ = strconv.Atoi(g[1])
+		}
+		it.UnitCostCents = (linePaid + it.Qty/2) / it.Qty
+		if gift && linePaid == 0 {
+			it.Name += " (gift)"
+		}
+		o.Items = append(o.Items, it)
+	}
+	// The lines should add up to the invoice total, bar shipping. If they
+	// do not, a line was misread.
+	if m := bblTotalRe.FindStringSubmatch(text); m != nil {
+		total := cents(strings.ReplaceAll(m[1], ",", ""))
+		if d := total - paid; d < -2 || d > 2 {
+			o.Warning = fmt.Sprintf("The lines read add up to %.2f but the invoice total is %.2f. Check the prices; shipping is not included in them.",
+				float64(paid)/100, float64(total)/100)
+		}
+	}
+	return o
 }
