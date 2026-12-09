@@ -357,12 +357,15 @@ async function purchases() {
 }
 
 // ---------- racks ----------
+const kindOpts = sel => [['spool', 'Spools'], ['refill', 'Refills'], ['any', 'Spools and refills']]
+  .map(([v, t]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${t}</option>`).join('');
 async function racks() {
   const list = await api('GET', 'racks');
   main.innerHTML = list.map(r => {
     const used = r.slots.filter(s => s.spool).length;
     return `<div class="panel"><div class="row" style="justify-content:space-between">
-      <h2>${esc(r.name)} <span class="badge">${esc(r.kind)}s</span> <span class="muted">${used} of ${r.slots.length} used</span></h2>
+      <h2>${esc(r.name)} <span class="muted">${used} of ${r.slots.length} used</span></h2>
+      <label>Holds <select data-kind="${r.id}">${kindOpts(r.kind)}</select></label>
       <button class="danger" data-del="${r.id}" data-name="${esc(r.name)}" data-used="${used}">Delete rack</button></div>
       ${r.sides.map((side, si) => `${side ? `<h3>Side ${esc(side)}</h3>` : ''}
         <div class="grid" style="grid-template-columns:repeat(${r.slots_per_row}, minmax(44px, 1fr))">
@@ -371,10 +374,10 @@ async function racks() {
           : `<div class="cell" title="Row ${s.row}, slot ${s.slot}: free">${s.row}-${s.slot}</div>`).join('')}
         </div>`).join('')}</div>`;
   }).join('') + `<div class="panel"><h2>Add a rack</h2>
-    <p class="muted">Cells are labelled row-slot. New spools take the first free slot, in the order racks were added.</p>
+    <p class="muted">Cells are labelled row-slot. A new roll takes the first free slot in a rack that holds its kind, in the order racks were added.</p>
     <div class="row">
       <label>Name <input id="r-name" placeholder="Rack 1"></label>
-      <label>Holds <select id="r-kind"><option value="spool">Spools</option><option value="refill">Refills</option></select></label>
+      <label>Holds <select id="r-kind">${kindOpts('spool')}</select></label>
       <label>Sides <input id="r-sides" placeholder="A, B" style="width:110px" title="Comma separated. Leave blank for a one-sided rack."></label>
       <label>Rows <input id="r-rows" type="number" min="1" max="50" value="3" style="width:80px"></label>
       <label>Slots per row <input id="r-cols" type="number" min="1" max="50" value="6" style="width:80px"></label>
@@ -387,6 +390,9 @@ async function racks() {
     });
     toast('Rack added'); racks();
   });
+  main.querySelectorAll('[data-kind]').forEach(sel => sel.onchange = guard(async () => {
+    await api('PATCH', 'racks/' + sel.dataset.kind, { kind: sel.value }); toast('Saved. Rolls already in the rack stay where they are.'); racks();
+  }));
   main.querySelectorAll('[data-del]').forEach(b => b.onclick = guard(async () => {
     const n = Number(b.dataset.used);
     if (!confirm(`Delete ${b.dataset.name}?` + (n ? ` The ${n} spool(s) in it stay in the inventory but lose their place.` : ''))) return;

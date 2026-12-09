@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -487,5 +488,78 @@ func TestParseBambuInvoice(t *testing.T) {
 	skipped := []string{"The Alchemist's Study", "Bambu Reusable Spool × 6", "Victorian Clock Tower - A Book Nook Timepiece"}
 	if !reflect.DeepEqual(o.Skipped, skipped) {
 		t.Errorf("skipped: %q", o.Skipped)
+	}
+}
+
+func TestMixedRack(t *testing.T) {
+	c := newClient(t)
+	if code := c.do("POST", "/api/racks", map[string]any{"name": "Shared", "kind": "any", "rows": 1, "slots_per_row": 3}, nil); code != 200 {
+		t.Fatalf("add mixed rack: %d", code)
+	}
+	if s := c.sim(uidA, 1250); s.Spool.Form != "spool" || s.Location != "Shared / Row 1 / Slot 1" {
+		t.Errorf("spool: %s at %q", s.Spool.Form, s.Location)
+	}
+	r := c.sim(uidB, 1035)
+	if r.Spool.Form != "refill" || r.Location != "Shared / Row 1 / Slot 2" {
+		t.Errorf("refill: %s at %q", r.Spool.Form, r.Location)
+	}
+	// Loading the refill onto a spool does not move it out of a shared rack.
+	var sp Spool
+	c.do("PATCH", "/api/spools/"+itoa(r.Spool.ID), map[string]any{"form": "spool"}, &sp)
+	if sp.Form != "spool" || sp.Location != "Shared / Row 1 / Slot 2" {
+		t.Errorf("after loading: %s at %q", sp.Form, sp.Location)
+	}
+	// Narrowing the rack to refills leaves its contents alone but sends
+	// the next new spool elsewhere.
+	var racks []Rack
+	if code := c.do("PATCH", "/api/racks/"+itoa(sp.Loc.RackID), map[string]any{"kind": "refill"}, &racks); code != 200 || racks[0].Kind != "refill" {
+		t.Fatalf("patch rack: %d %+v", code, racks)
+	}
+	if s := c.sim(uidC, 1250); s.Location != "" {
+		t.Errorf("spool placed in a refill rack: %q", s.Location)
+	}
+	if s := c.sim(uidA, 0); s.Location != "Shared / Row 1 / Slot 1" {
+		t.Errorf("existing spool lost its slot: %q", s.Location)
+	}
+}
+
+// A database made before racks could hold both kinds is upgraded on open
+// without losing racks, slots or which spool is where.
+func TestRackKindMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE racks(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('spool','refill')), created_at TEXT NOT NULL)`,
+		`CREATE TABLE slots(id INTEGER PRIMARY KEY, rack_id INTEGER NOT NULL REFERENCES racks(id) ON DELETE CASCADE, side_idx INTEGER NOT NULL, side TEXT NOT NULL, row_no INTEGER NOT NULL, pos INTEGER NOT NULL, UNIQUE(rack_id, side_idx, row_no, pos))`,
+		`INSERT INTO racks VALUES(7, 'Old rack', 'spool', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO slots VALUES(70, 7, 0, 'A', 1, 1), (71, 7, 0, 'A', 1, 2)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	racks, err := store.Racks()
+	if err != nil || len(racks) != 1 || racks[0].ID != 7 || racks[0].Name != "Old rack" || len(racks[0].Slots) != 2 {
+		t.Fatalf("after upgrade: %v %+v", err, racks)
+	}
+	if err := store.Exec(`UPDATE racks SET kind = 'any' WHERE id = 7`); err != nil {
+		t.Errorf("upgraded table rejects the new kind: %v", err)
+	}
+	// Foreign keys are back on: deleting the rack takes its slots with it.
+	store.Exec(`DELETE FROM racks WHERE id = 7`)
+	var n int
+	store.db.QueryRow(`SELECT COUNT(*) FROM slots`).Scan(&n)
+	if n != 0 {
+		t.Errorf("%d slots survived their rack; foreign keys are off", n)
 	}
 }

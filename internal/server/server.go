@@ -65,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/racks", s.handleRacks)
 	mux.HandleFunc("POST /api/racks", s.handleAddRack)
+	mux.HandleFunc("PATCH /api/racks/{id}", s.handlePatchRack)
 	mux.HandleFunc("DELETE /api/racks/{id}", s.handleDeleteRack)
 
 	mux.HandleFunc("GET /api/filaments", s.handleFilaments)
@@ -417,9 +418,11 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// A refill loaded onto a spool (or the reverse) belongs in the other
-		// kind of rack, so give up the old slot and take a new one.
-		do(`UPDATE spools SET form=?, slot_id=NULL, updated_at=? WHERE id=?`, *req.Form)
-		if !old.Archived {
+		// kind of rack, so give up the old slot and take a new one. In a
+		// rack that takes both it stays where it is.
+		if old.Loc != nil && old.Loc.RackKind == "any" {
+			do(`UPDATE spools SET form=?, updated_at=? WHERE id=?`, *req.Form)
+		} else if do(`UPDATE spools SET form=?, slot_id=NULL, updated_at=? WHERE id=?`, *req.Form); !old.Archived {
 			_, err := s.store.AssignSlot(id, *req.Form)
 			errs = append(errs, err)
 		}
@@ -528,8 +531,8 @@ func (s *Server) handleAddRack(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case req.Name == "":
 		fail(w, http.StatusBadRequest, "name is required")
-	case req.Kind != "spool" && req.Kind != "refill":
-		fail(w, http.StatusBadRequest, "kind must be spool or refill")
+	case req.Kind != "spool" && req.Kind != "refill" && req.Kind != "any":
+		fail(w, http.StatusBadRequest, "kind must be spool, refill or any")
 	case req.Rows < 1 || req.Rows > 50 || req.Cols < 1 || req.Cols > 50 || len(sides) > 8:
 		fail(w, http.StatusBadRequest, "rows and slots per row must be 1-50, with at most 8 sides")
 	default:
@@ -543,6 +546,26 @@ func (s *Server) handleAddRack(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleRacks(w, r)
 	}
+}
+
+// handlePatchRack changes what a rack holds. Rolls already in it stay put,
+// even if they are no longer the kind it takes.
+func (s *Server) handlePatchRack(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Kind string `json:"kind"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Kind != "spool" && req.Kind != "refill" && req.Kind != "any" {
+		fail(w, http.StatusBadRequest, "kind must be spool, refill or any")
+		return
+	}
+	if err := s.store.Exec(`UPDATE racks SET kind = ? WHERE id = ?`, req.Kind, pathID(r)); err != nil {
+		failErr(w, err)
+		return
+	}
+	s.handleRacks(w, r)
 }
 
 func (s *Server) handleDeleteRack(w http.ResponseWriter, r *http.Request) {

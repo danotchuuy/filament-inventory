@@ -18,7 +18,7 @@ const schema = `
 CREATE TABLE IF NOT EXISTS racks(
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL CHECK(kind IN ('spool','refill')),
+  kind TEXT NOT NULL CHECK(kind IN ('spool','refill','any')),
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS slots(
@@ -107,12 +107,13 @@ type Settings struct {
 }
 
 type Loc struct {
-	SlotID int64  `json:"slot_id"`
-	RackID int64  `json:"rack_id"`
-	Rack   string `json:"rack"`
-	Side   string `json:"side"`
-	Row    int    `json:"row"`
-	Slot   int    `json:"slot"`
+	SlotID   int64  `json:"slot_id"`
+	RackID   int64  `json:"rack_id"`
+	RackKind string `json:"rack_kind"`
+	Rack     string `json:"rack"`
+	Side     string `json:"side"`
+	Row      int    `json:"row"`
+	Slot     int    `json:"slot"`
 }
 
 func (l Loc) String() string {
@@ -182,6 +183,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateRackKinds(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Columns added after the first release; databases made before then
 	// gain them here.
 	for _, col := range []string{"cost_cents INTEGER", "order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL"} {
@@ -199,6 +204,45 @@ func Open(path string) (*Store, error) {
 		}
 	}
 	return &Store{db: db, dir: filepath.Dir(path)}, nil
+}
+
+// migrateRackKinds rebuilds the racks table of a database made before racks
+// could hold both spools and refills. SQLite cannot change a CHECK
+// constraint in place, so the table is copied. Foreign keys are switched
+// off while it happens: dropping the old table would otherwise cascade
+// into every slot.
+func migrateRackKinds(db *sql.DB) error {
+	var ddl string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'racks'`).Scan(&ddl); err != nil {
+		return err
+	}
+	if strings.Contains(ddl, "'any'") {
+		return nil
+	}
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer db.Exec(`PRAGMA foreign_keys = ON`)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`CREATE TABLE racks_new(
+		  id INTEGER PRIMARY KEY,
+		  name TEXT NOT NULL UNIQUE,
+		  kind TEXT NOT NULL CHECK(kind IN ('spool','refill','any')),
+		  created_at TEXT NOT NULL)`,
+		`INSERT INTO racks_new(id, name, kind, created_at) SELECT id, name, kind, created_at FROM racks`,
+		`DROP TABLE racks`,
+		`ALTER TABLE racks_new RENAME TO racks`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("upgrading racks table: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -240,7 +284,7 @@ const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p
   p.color_hex, p.color2_hex, p.color_name, p.nominal_g, p.diameter_mm, p.length_m, p.dry_temp_c, p.dry_hours,
   p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
   p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id,
-  s.id, r.id, r.name, s.side, s.row_no, s.pos
+  s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos
   FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id `
 
 // Spools returns spools matching an optional WHERE clause, newest first.
@@ -258,12 +302,12 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 	for rows.Next() {
 		var p Spool
 		var tare, gross, slotID, rackID, row, pos, cost, item sql.NullInt64
-		var weighed, rack, side sql.NullString
+		var weighed, rack, rackKind, side sql.NullString
 		if err := rows.Scan(&p.ID, &p.TrayUID, &p.TagUID, &p.Material, &p.Detail, &p.MaterialID, &p.VariantID,
 			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
 			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
 			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item,
-			&slotID, &rackID, &rack, &side, &row, &pos); err != nil {
+			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos); err != nil {
 			return nil, err
 		}
 		p.TareG = st.TareSpoolG
@@ -298,7 +342,7 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 			}
 		}
 		if slotID.Valid {
-			p.Loc = &Loc{slotID.Int64, rackID.Int64, rack.String, side.String, int(row.Int64), int(pos.Int64)}
+			p.Loc = &Loc{slotID.Int64, rackID.Int64, rackKind.String, rack.String, side.String, int(row.Int64), int(pos.Int64)}
 			p.Location = p.Loc.String()
 		}
 		out = append(out, p)
@@ -376,11 +420,12 @@ func (s *Store) Weighings(id int64) ([]Weighing, error) {
 }
 
 // AssignSlot puts the spool in the first free slot of a rack of the given
-// kind. It reports false when every such slot is taken.
+// kind, or of a rack that takes both kinds, in the order the racks were
+// added. It reports false when every such slot is taken.
 func (s *Store) AssignSlot(id int64, kind string) (bool, error) {
 	var slot int64
 	err := s.db.QueryRow(`SELECT s.id FROM slots s JOIN racks r ON r.id = s.rack_id
-		WHERE r.kind = ? AND NOT EXISTS (SELECT 1 FROM spools p WHERE p.slot_id = s.id)
+		WHERE r.kind IN (?, 'any') AND NOT EXISTS (SELECT 1 FROM spools p WHERE p.slot_id = s.id)
 		ORDER BY r.id, s.side_idx, s.row_no, s.pos LIMIT 1`, kind).Scan(&slot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
