@@ -29,6 +29,12 @@ The web page and its API have no login. Keep the server on your LAN or put it be
 
 Without Docker: `go run ./cmd/filament-inventory` (Go 1.26, no C compiler needed).
 
+### Image tags
+
+Every release is pushed to Docker Hub under three tags: the exact version (`0.1.0`), the minor line (`0.1`) and `latest`. Exact version tags are never overwritten, so update checkers such as Watchtower, Diun or Renovate see a new tag when there is a new release. The running version is shown at the bottom of the web page and at `/api/version`.
+
+To publish a release, bump `VERSION`, commit, and run `scripts/release-image.sh`.
+
 ## Try it without hardware
 
 1. On **Racks**, add a rack for spools (name, sides such as `A, B`, rows, slots per row) and one for refills.

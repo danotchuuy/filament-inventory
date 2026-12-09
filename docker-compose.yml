@@ -1,5 +1,6 @@
 services:
   filament-inventory:
+    # Pin a version (e.g. :0.1.0) for repeatable deploys, or :0.1 to follow patch releases.
     image: danotchuuy/filament-inventory:latest
     build: .
     restart: unless-stopped

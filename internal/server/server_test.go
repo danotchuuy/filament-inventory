@@ -42,7 +42,7 @@ func newClient(t *testing.T) client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(New(store, "").Handler())
+	ts := httptest.NewServer(New(store, "", "test").Handler())
 	t.Cleanup(func() { ts.Close(); store.Close() })
 	return client{t, ts.URL}
 }
@@ -172,7 +172,7 @@ func TestMakerworldPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(store, "")
+	srv := New(store, "", "test")
 	srv.mw.BaseURL = upstream.URL
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() { ts.Close(); store.Close() })
@@ -264,7 +264,7 @@ func TestKitPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(store, "")
+	srv := New(store, "", "test")
 	srv.mw.BaseURL = upstream.URL
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() { ts.Close(); store.Close() })

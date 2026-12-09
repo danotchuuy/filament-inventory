@@ -26,16 +26,17 @@ import (
 var webFS embed.FS
 
 type Server struct {
-	store *Store
-	token string
-	mw    *makerworld.Client
+	store   *Store
+	token   string
+	version string
+	mw      *makerworld.Client
 
 	mu   sync.Mutex // serialises scans so two stations cannot claim one slot
 	last *ScanResult
 }
 
-func New(store *Store, stationToken string) *Server {
-	return &Server{store: store, token: stationToken, mw: makerworld.NewClient()}
+func New(store *Store, stationToken, version string) *Server {
+	return &Server{store: store, token: stationToken, version: version, mw: makerworld.NewClient()}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -61,6 +62,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/find", s.handleFind)
 	mux.HandleFunc("GET /api/makerworld", s.handleMakerworld)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
+	})
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	return mux
 }

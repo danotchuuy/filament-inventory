@@ -338,5 +338,6 @@ async function route() {
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + page));
   try { await pages[page](); } catch (e) { main.innerHTML = `<div class="panel empty">${esc(e.message)}</div>`; }
 }
+api('GET', 'version').then(v => { $('#foot').textContent = 'filament-inventory ' + v.version; }).catch(() => { });
 addEventListener('hashchange', route);
 route();

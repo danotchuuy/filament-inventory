@@ -10,6 +10,9 @@ import (
 	"github.com/danotchuuy/filament-inventory/internal/server"
 )
 
+// version is set at build time by scripts/release-image.sh.
+var version = "dev"
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -31,9 +34,9 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           server.New(store, os.Getenv("STATION_TOKEN")).Handler(),
+		Handler:           server.New(store, os.Getenv("STATION_TOKEN"), version).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	log.Printf("filament-inventory listening on %s, database %s", addr, dbPath)
+	log.Printf("filament-inventory %s listening on %s, database %s", version, addr, dbPath)
 	log.Fatal(srv.ListenAndServe())
 }
