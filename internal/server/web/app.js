@@ -44,7 +44,7 @@ async function inventory() {
     </div>
     ${rows.length ? `<table><thead><tr><th>Filament</th><th>Type</th><th class="num">Remaining</th><th>Location</th><th>Last weighed</th></tr></thead>
     <tbody>${rows.map(s => `<tr class="click" data-id="${s.id}">
-      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span></td>
+      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span>${s.unscanned ? ' <span class="badge">not scanned</span>' : ''}</td>
       <td class="num">${grams(s)}${s.percent == null ? '' : `<span class="bar"><i style="width:${s.percent}%"></i></span>`}</td>
       <td>${where(s)}</td><td class="muted">${esc(when(s.weighed_at))}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${spools.length ? 'Nothing matches.' : 'No spools yet. Scan one at the station, or try the simulator on the Station tab.'}</div>`}
@@ -66,7 +66,7 @@ async function spoolDialog(id) {
     `<option value="${x.id}">${esc(r.name)}${x.side ? ' / Side ' + esc(x.side) : ''} / Row ${x.row} / Slot ${x.slot}</option>`));
   const others = same_filament.filter(o => o.form !== s.form || o.form === 'refill');
   dlg.innerHTML = `
-    <h2>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span>${s.archived ? ' <span class="badge">archived</span>' : ''}</h2>
+    <h2>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span>${s.archived ? ' <span class="badge">archived</span>' : ''}${s.unscanned ? ' <span class="badge">not scanned yet</span>' : ''}</h2>
     <div class="bigloc">${where(s)}</div>
     <dl>
       <dt>Remaining</dt><dd>${grams(s)}${s.percent == null ? '' : ` of ${s.nominal_g} g (${s.percent}%)`}</dd>
@@ -128,7 +128,7 @@ async function spoolDialog(id) {
   });
   $('#d-arch').onclick = guard(async () => { await api('PATCH', 'spools/' + id, { archived: !s.archived }); await done(s.archived ? 'Restored' : 'Archived'); });
   $('#d-del').onclick = guard(async () => {
-    if (!confirm('Delete this spool and its weigh history? Scanning it again will register it as new.')) return;
+    if (!confirm(s.unscanned ? 'Remove this roll from the rack? It goes back to the waiting list on the Purchases page.' : 'Delete this spool and its weigh history? Scanning it again will register it as new.')) return;
     await api('DELETE', 'spools/' + id); await done('Deleted');
   });
   if (!dlg.open) dlg.showModal();
@@ -272,8 +272,9 @@ async function purchases() {
         <td>${i.code ? esc(i.code) : `<button data-code="${i.id}">Set code</button>`}</td><td>${esc(i.form) || '<span class="muted">not stated</span>'}</td>
         <td class="num">${esc(money(i.unit_cost_cents, i.o.currency))}</td><td class="num">${i.pending} of ${i.qty}</td>
         <td class="muted">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
-        <td><button data-drop="${i.id}" data-recv="${i.received}" title="Stop waiting for the rest of this item">Not coming</button></td></tr>`).join('')}</tbody></table>
-      <p class="muted">Scanning a new spool at the station takes the oldest waiting roll with the same tag code off this list and gives the spool its cost. Rolls without a code are matched on the product name when only one colour of it is waiting; otherwise link them from the spool's detail view.</p>`
+        <td><button data-place="${i.id}" title="Put one of these in a rack without scanning it">Place</button>
+          <button data-drop="${i.id}" data-recv="${i.received}" title="Stop waiting for the rest of this item">Not coming</button></td></tr>`).join('')}</tbody></table>
+      <p class="muted">Scanning a new spool at the station takes the oldest waiting roll with the same tag code off this list and gives the spool its cost. Rolls without a code are matched on the product name when only one colour of it is waiting; otherwise link them from the spool's detail view. A roll whose tag cannot be read through its wrapping can be put in a rack with Place; it joins the inventory as unopened and takes on its tag the first time that is scanned.</p>`
       : '<div class="empty">Nothing is waiting. Add an order below when you buy filament.</div>'}</div>
 
     <div class="panel"><h2>Add an order</h2>
@@ -354,6 +355,27 @@ async function purchases() {
   }));
   main.querySelectorAll('[data-drop]').forEach(b => b.onclick = guard(async () => {
     await api('PATCH', 'order-items/' + b.dataset.drop, { qty: Number(b.dataset.recv) }); purchases();
+  }));
+  main.querySelectorAll('[data-place]').forEach(b => b.onclick = guard(async () => {
+    const it = pending.find(i => i.id === Number(b.dataset.place));
+    const free = (await api('GET', 'racks')).flatMap(r => r.slots.filter(x => !x.spool).map(x =>
+      `<option value="${x.id}">${esc(r.name)}${x.side ? ' / Side ' + esc(x.side) : ''} / Row ${x.row} / Slot ${x.slot}</option>`));
+    dlg.innerHTML = `<h2>Place without scanning</h2>
+      <p>${itemName(it)}</p>
+      <p class="muted">Use this for a roll the reader cannot see through its wrapping. It goes into the inventory as unopened and full. Scan it once it is open and it keeps this place.</p>
+      <div class="row">
+        ${it.form ? '' : '<label>Kind <select id="pl-form"><option value="spool">Spool</option><option value="refill">Refill</option></select></label>'}
+        <label>Slot <select id="pl-slot"><option value="">First free slot for its kind</option>${free.join('')}</select></label>
+      </div>
+      <div class="row" style="margin-top:14px"><button class="primary" id="pl-go">Place</button><button id="pl-cancel">Cancel</button></div>`;
+    $('#pl-cancel').onclick = () => dlg.close();
+    $('#pl-go').onclick = guard(async () => {
+      const body = { form: it.form || $('#pl-form').value };
+      if ($('#pl-slot').value) body.slot_id = Number($('#pl-slot').value);
+      const sp = await api('POST', `order-items/${it.id}/place`, body);
+      dlg.close(); toast('Put it in ' + sp.location); purchases();
+    });
+    dlg.showModal();
   }));
   main.querySelectorAll('[data-code]').forEach(b => b.onclick = guard(async () => {
     const code = prompt('Tag code for this filament, like A00-K0:');

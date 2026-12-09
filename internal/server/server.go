@@ -62,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/invoices/{id}", s.handleInvoice)
 	mux.HandleFunc("GET /api/invoices/{id}/text", s.handleInvoice)
 	mux.HandleFunc("PATCH /api/order-items/{id}", s.handlePatchItem)
+	mux.HandleFunc("POST /api/order-items/{id}/place", s.handlePlaceItem)
 
 	mux.HandleFunc("GET /api/racks", s.handleRacks)
 	mux.HandleFunc("POST /api/racks", s.handleAddRack)
@@ -161,7 +162,7 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 	if err != nil {
 		return nil, err
 	}
-	id, created, err := s.store.UpsertTag(tag, guessForm(tag.NominalG, gross, st))
+	id, created, adopted, err := s.store.UpsertTag(tag, guessForm(tag.NominalG, gross, st))
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +227,8 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 	switch {
 	case sp.Loc == nil:
 		res.Message = "No free " + sp.Form + " slot. Add a rack on the web page."
+	case adopted:
+		res.Message = "Placed " + sp.Form + " now scanned"
 	case fromOrder:
 		res.Message = "New " + sp.Form + " received from a purchase"
 	case created:
@@ -569,6 +572,14 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteSpool(w http.ResponseWriter, r *http.Request) {
+	// Deleting a roll that was placed but never scanned puts it back on
+	// the purchases list as still waiting.
+	if sp, err := s.store.Spool(pathID(r)); err == nil && sp.Unscanned {
+		if err := s.store.UnlinkSpool(sp.ID); err != nil {
+			failErr(w, err)
+			return
+		}
+	}
 	if err := s.store.Exec(`DELETE FROM spools WHERE id=?`, pathID(r)); err != nil {
 		failErr(w, err)
 		return

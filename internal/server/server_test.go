@@ -644,3 +644,62 @@ func TestStates(t *testing.T) {
 		t.Errorf("unknown state: status %d", code)
 	}
 }
+
+func TestPlaceUnscanned(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "spool", "rows": 1, "slots_per_row": 4}, nil)
+	var orders []Order
+	c.do("POST", "/api/orders", map[string]any{"order_no": "US1", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PLA-CF", "name": "Burgundy Red", "code": "A50-R4", "form": "spool", "qty": 2, "unit_cost_cents": 3499},
+	}}, &orders)
+	item := "/api/order-items/" + itoa(orders[0].Items[0].ID)
+
+	// Placed without a scan: in the inventory, unopened and full, with a
+	// slot and the invoice's cost, and no longer waiting.
+	var placed Spool
+	if code := c.do("POST", item+"/place", map[string]any{}, &placed); code != 200 {
+		t.Fatalf("place: status %d", code)
+	}
+	if !placed.Unscanned || !placed.Sealed || *placed.RemainingG != 1000 || *placed.CostCents != 3499 ||
+		placed.Location != "Rack 1 / Row 1 / Slot 1" || placed.Detail != "PLA-CF" || placed.ColorName != "Burgundy Red" {
+		t.Errorf("placed: %+v", placed)
+	}
+	// A chosen slot that is taken is refused, and nothing is left behind.
+	if code := c.do("POST", item+"/place", map[string]any{"slot_id": placed.Loc.SlotID}, nil); code != http.StatusConflict {
+		t.Errorf("place on a taken slot: status %d", code)
+	}
+	c.do("GET", "/api/orders", nil, &orders)
+	var all []Spool
+	c.do("GET", "/api/spools", nil, &all)
+	if orders[0].Items[0].Pending != 1 || len(all) != 1 {
+		t.Errorf("after refused place: %d waiting, %d spools", orders[0].Items[0].Pending, len(all))
+	}
+
+	// Later the roll is opened and scanned. The tag takes over the placed
+	// record: same id, slot and cost, and the other roll is still waiting.
+	var res ScanResult
+	body := map[string]any{"tray_uid": uidA, "detail": "PLA-CF", "variant_id": "A50-R4", "color_hex": "7a1f2b", "nominal_g": 1000, "gross_g": 1250}
+	c.do("POST", "/api/sim/scan", body, &res)
+	sp := res.Spool
+	if sp.ID != placed.ID || sp.Unscanned || sp.TrayUID != uidA || sp.ColorHex != "7a1f2bff" || sp.ColorName != "Burgundy Red" ||
+		res.Location != "Rack 1 / Row 1 / Slot 1" || *sp.CostCents != 3499 || res.New {
+		t.Errorf("scanned later: %+v at %q new=%v", sp, res.Location, res.New)
+	}
+	c.do("GET", "/api/orders", nil, &orders)
+	if it := orders[0].Items[0]; it.Received != 1 || it.Pending != 1 {
+		t.Errorf("order after scan: %+v", it)
+	}
+
+	// Removing a placed, unscanned roll puts it back on the waiting list.
+	c.do("POST", item+"/place", map[string]any{}, &placed)
+	c.do("DELETE", "/api/spools/"+itoa(placed.ID), nil, nil)
+	c.do("GET", "/api/orders", nil, &orders)
+	if it := orders[0].Items[0]; it.Pending != 1 {
+		t.Errorf("after removing a placed roll: %+v", it)
+	}
+	// Nothing left to place once every roll has arrived.
+	c.do("POST", item+"/place", map[string]any{}, nil)
+	if code := c.do("POST", item+"/place", map[string]any{}, nil); code != http.StatusConflict {
+		t.Errorf("place with none waiting: status %d", code)
+	}
+}

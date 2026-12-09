@@ -1,7 +1,9 @@
 package server
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -585,4 +587,89 @@ func parseBambuInvoice(text string) Order {
 		}
 	}
 	return o
+}
+
+// ---- placing a roll that cannot be scanned yet ----
+
+// PlaceUnscanned takes one waiting roll of a purchase into the inventory
+// without a scan: a spool record that stands in for it until its tag is
+// read. It is taken to be unopened, so it counts as full.
+func (s *Store) PlaceUnscanned(itemID int64, form string) (int64, error) {
+	var it OrderItem
+	err := s.db.QueryRow(`SELECT product, name, code, form, nominal_g FROM order_items WHERE id = ? AND received < qty`, itemID).
+		Scan(&it.Product, &it.Name, &it.Code, &it.Form, &it.NominalG)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNonePending
+	}
+	if err != nil {
+		return 0, err
+	}
+	if it.Form != "" {
+		form = it.Form // the invoice knows better
+	}
+	if form != "refill" {
+		form = "spool"
+	}
+	uid := make([]byte, 12)
+	rand.Read(uid)
+	material, _, _ := strings.Cut(it.Product, " ")
+	res, err := s.db.Exec(`INSERT INTO spools(tray_uid, unscanned, material, detail, variant_id, color_name, nominal_g, form,
+		state_id, created_at, updated_at) VALUES(?, 1, ?, ?, ?, ?, ?, ?,
+		(SELECT id FROM states WHERE form = ? AND sealed = 1 ORDER BY sort, id LIMIT 1), ?, ?)`,
+		"unscanned-"+hex.EncodeToString(uid), material, it.Product, it.Code, it.Name, it.NominalG, form, form, now(), now())
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	if err := s.LinkSpool(id, itemID); err != nil { // sets the cost and takes it off the waiting list
+		s.Exec(`DELETE FROM spools WHERE id = ?`, id)
+		return 0, err
+	}
+	return id, nil
+}
+
+func (s *Server) handlePlaceItem(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SlotID *int64 `json:"slot_id"` // omit for the first free slot of its kind
+		Form   string `json:"form"`    // used only when the invoice does not say
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, err := s.store.PlaceUnscanned(pathID(r), req.Form)
+	if errors.Is(err, ErrNonePending) {
+		fail(w, http.StatusConflict, "no roll of that item is waiting")
+		return
+	}
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	// Without a slot there is no point in the stand-in record, so undo it.
+	undo := func(status int, msg string) {
+		s.store.UnlinkSpool(id)
+		s.store.Exec(`DELETE FROM spools WHERE id = ?`, id)
+		fail(w, status, "%s", msg)
+	}
+	sp, err := s.store.Spool(id)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	if req.SlotID != nil {
+		if err := s.store.SetSlot(id, req.SlotID); err != nil {
+			undo(http.StatusConflict, "that slot is taken or does not exist")
+			return
+		}
+	} else if ok, err := s.store.AssignSlot(id, sp.Form); err != nil || !ok {
+		undo(http.StatusConflict, "no free "+sp.Form+" slot; add a rack or pick a slot")
+		return
+	}
+	if sp, err = s.store.Spool(id); err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sp)
 }

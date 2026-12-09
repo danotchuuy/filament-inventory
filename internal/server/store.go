@@ -164,6 +164,7 @@ type Spool struct {
 	CostCents     *int    `json:"cost_cents"`    // what the roll cost when new
 	OrderItemID   *int64  `json:"order_item_id"` // the purchase it came from
 	StateID       *int64  `json:"state_id"`      // the condition it was last weighed in
+	Unscanned     bool    `json:"unscanned"`     // placed from a purchase; its tag has not been read yet
 
 	// Derived on read.
 	State      string `json:"state"`  // the state's name
@@ -201,7 +202,7 @@ func Open(path string) (*Store, error) {
 	// Columns added after the first release; databases made before then
 	// gain them here.
 	for _, col := range []string{"cost_cents INTEGER", "order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL",
-		"state_id INTEGER REFERENCES states(id) ON DELETE SET NULL"} {
+		"state_id INTEGER REFERENCES states(id) ON DELETE SET NULL", "unscanned INTEGER NOT NULL DEFAULT 0"} {
 		var n int
 		name, _, _ := strings.Cut(col, " ")
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('spools') WHERE name = ?`, name).Scan(&n); err != nil {
@@ -300,7 +301,7 @@ func (s *Store) SaveSettings(st Settings) error {
 const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p.material_id, p.variant_id,
   p.color_hex, p.color2_hex, p.color_name, p.nominal_g, p.diameter_mm, p.length_m, p.dry_temp_c, p.dry_hours,
   p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
-  p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id,
+  p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id, p.unscanned,
   s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos, st.id, st.name, st.tare_g, st.sealed
   FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id
   LEFT JOIN states st ON st.id = p.state_id `
@@ -325,7 +326,7 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 		if err := rows.Scan(&p.ID, &p.TrayUID, &p.TagUID, &p.Material, &p.Detail, &p.MaterialID, &p.VariantID,
 			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
 			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
-			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item,
+			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item, &p.Unscanned,
 			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos, &stateID, &stateName, &stateTare, &sealed); err != nil {
 			return nil, err
 		}
@@ -391,9 +392,16 @@ func (s *Store) Spool(id int64) (*Spool, error) {
 
 // UpsertTag stores what a tag says about a spool and returns its id and
 // whether the spool is new. User-edited fields are left alone on update.
-func (s *Store) UpsertTag(t *bambu.Tag, form string) (id int64, created bool, err error) {
+//
+// A tag never seen before may belong to a roll that was placed in a rack
+// from the purchases list without being scanned. That roll then takes the
+// tag's identity and keeps its slot, cost and state; adopted reports this.
+func (s *Store) UpsertTag(t *bambu.Tag, form string) (id int64, created, adopted bool, err error) {
 	err = s.db.QueryRow(`SELECT id FROM spools WHERE tray_uid = ?`, t.TrayUID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
+		if id, err := s.adoptUnscanned(t); err != nil || id != 0 {
+			return id, false, id != 0, err
+		}
 		res, err := s.db.Exec(`INSERT INTO spools(tray_uid, tag_uid, material, detail, material_id, variant_id,
 			color_hex, color2_hex, color_name, nominal_g, diameter_mm, length_m, dry_temp_c, dry_hours, bed_temp_c,
 			hotend_min_c, hotend_max_c, produced_at, form, created_at, updated_at)
@@ -402,16 +410,48 @@ func (s *Store) UpsertTag(t *bambu.Tag, form string) (id int64, created bool, er
 			ColorName(t.ColorHex), t.NominalG, t.DiameterMM, t.LengthM, t.DryTempC, t.DryHours, t.BedTempC,
 			t.HotendMinC, t.HotendMaxC, t.ProducedAt, form, now(), now())
 		if err != nil {
-			return 0, false, err
+			return 0, false, false, err
 		}
 		id, err = res.LastInsertId()
-		return id, true, err
+		return id, true, false, err
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	_, err = s.db.Exec(`UPDATE spools SET tag_uid=?, archived=0, updated_at=? WHERE id=?`, t.TagUID, now(), id)
-	return id, false, err
+	return id, false, false, err
+}
+
+// adoptUnscanned gives a tag's identity to the oldest unscanned roll of the
+// same filament and returns its id, or 0 when there is none. The filament
+// is matched on the tag's variant code; a roll placed without a code matches
+// on product name, but only when one colour of that product is unscanned.
+func (s *Store) adoptUnscanned(t *bambu.Tag) (int64, error) {
+	var id int64
+	err := sql.ErrNoRows
+	if t.VariantID != "" {
+		err = s.db.QueryRow(`SELECT id FROM spools WHERE unscanned = 1 AND archived = 0 AND variant_id <> ''
+			AND UPPER(variant_id) = UPPER(?) ORDER BY id LIMIT 1`, t.VariantID).Scan(&id)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		var colours int
+		err = s.db.QueryRow(`SELECT COALESCE(MIN(id), 0), COUNT(DISTINCT LOWER(color_name)) FROM spools
+			WHERE unscanned = 1 AND archived = 0 AND variant_id = '' AND LOWER(detail) = LOWER(?)`, t.Detail).Scan(&id, &colours)
+		if colours != 1 {
+			id = 0
+		}
+	}
+	if err != nil || id == 0 {
+		return 0, err
+	}
+	// The colour name from the invoice is kept: it is the real one, where
+	// the tag only has an RGB value.
+	_, err = s.db.Exec(`UPDATE spools SET unscanned = 0, tray_uid = ?, tag_uid = ?, material = ?, detail = ?, material_id = ?,
+		variant_id = ?, color_hex = ?, color2_hex = ?, nominal_g = ?, diameter_mm = ?, length_m = ?, dry_temp_c = ?,
+		dry_hours = ?, bed_temp_c = ?, hotend_min_c = ?, hotend_max_c = ?, produced_at = ?, updated_at = ? WHERE id = ?`,
+		t.TrayUID, t.TagUID, t.Material, t.Detail, t.MaterialID, t.VariantID, t.ColorHex, t.Color2Hex, t.NominalG,
+		t.DiameterMM, t.LengthM, t.DryTempC, t.DryHours, t.BedTempC, t.HotendMinC, t.HotendMaxC, t.ProducedAt, now(), id)
+	return id, err
 }
 
 // RecordWeight stores a scale reading. With amend, it corrects the latest
