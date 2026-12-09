@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"testing"
+
+	"github.com/danotchuuy/filament-inventory/internal/makerworld"
 )
 
 type client struct {
@@ -155,3 +158,106 @@ func TestStationScanRejectsJunk(t *testing.T) {
 }
 
 func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestMakerworldPlan(t *testing.T) {
+	// A stand-in for MakerWorld: one model split into two profiles that
+	// share a brown and a black filament.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"id":42,"title":"Clock","defaultInstanceId":1,"instances":[
+		 {"id":1,"title":"Part 1","weight":300,"instanceFilaments":[{"type":"PLA","color":"#B15533","usedG":"250"},{"type":"PLA","color":"#000000","usedG":"100"}]},
+		 {"id":2,"title":"Part 2","weight":90,"instanceFilaments":[{"type":"PLA","color":"#B15533","usedG":"40"},{"type":"PLA","color":"#21FFFF","usedG":"50"}]}]}`))
+	}))
+	defer upstream.Close()
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, "")
+	srv.mw.BaseURL = upstream.URL
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() { ts.Close(); store.Close() })
+	c := client{t, ts.URL}
+
+	scan := func(uid, color string, gross int) {
+		t.Helper()
+		body := map[string]any{"tray_uid": uid, "detail": "PLA Basic", "color_hex": color, "nominal_g": 1000, "gross_g": gross}
+		if code := c.do("POST", "/api/sim/scan", body, nil); code != 200 {
+			t.Fatalf("scan: %d", code)
+		}
+	}
+	scan(uidA, "000000", 850) // black, 600 g left
+	scan(uidB, "b0583a", 520) // a brown close to the model's, 270 g left
+	scan(uidC, "00ae42", 900) // green: no use here
+
+	type plan struct {
+		Profiles []struct {
+			ID       int64
+			Selected bool
+		}
+		Requirements []Requirement
+	}
+	get := func(query string) (p plan) {
+		t.Helper()
+		if code := c.do("GET", "/api/makerworld?url=https%3A%2F%2Fmakerworld.com%2Fen%2Fmodels%2F42"+query, nil, &p); code != 200 {
+			t.Fatalf("plan%s: status %d", query, code)
+		}
+		return
+	}
+	byColor := func(p plan) map[string]Requirement {
+		m := map[string]Requirement{}
+		for _, r := range p.Requirements {
+			m[r.ColorHex] = r
+		}
+		return m
+	}
+
+	// No profile named: the default (part 1) is used. 250 g of brown fits
+	// on the 270 g spool.
+	p := get("")
+	if !p.Profiles[0].Selected || p.Profiles[1].Selected || len(p.Requirements) != 2 {
+		t.Fatalf("default selection: %+v", p)
+	}
+	r := byColor(p)
+	if b := r["b15533"]; b.Status != "yes" || b.Grams != 250 || b.Matches[0].Use == nil || b.Matches[0].Closeness != "close" {
+		t.Errorf("brown, part 1: %+v", b)
+	}
+	if k := r["000000"]; k.Status != "yes" || k.Matches[0].DeltaE != 0 {
+		t.Errorf("black: %+v", k)
+	}
+
+	// Both parts: brown adds up to 290 g, 20 g more than is in stock, and
+	// nothing resembles the cyan.
+	r = byColor(get("&profiles=1,2"))
+	if b := r["b15533"]; b.Status != "short" || b.Grams != 290 || b.ShortG != 20 {
+		t.Errorf("brown, both parts: %+v", b)
+	}
+	if cy := r["21ffff"]; cy.Status != "missing" || cy.ShortG != 50 || len(cy.Matches) != 0 {
+		t.Errorf("cyan: %+v", cy)
+	}
+
+	// The profile in the link wins over the default.
+	var viaLink plan
+	c.do("GET", "/api/makerworld?url=https%3A%2F%2Fmakerworld.com%2Fen%2Fmodels%2F42%23profileId-2", nil, &viaLink)
+	if viaLink.Profiles[0].Selected || !viaLink.Profiles[1].Selected {
+		t.Errorf("link profile not selected: %+v", viaLink.Profiles)
+	}
+	if code := c.do("GET", "/api/makerworld?url=https%3A%2F%2Fexample.com%2Fmodels%2F42", nil, nil); code != http.StatusBadRequest {
+		t.Errorf("foreign link: status %d", code)
+	}
+}
+
+func TestPartSet(t *testing.T) {
+	ps := []makerworld.Profile{
+		{ID: 1, Title: "1/2 - Large Parts - X1/P1 Series - 1.0.1", Printer: "P1S"},
+		{ID: 2, Title: "2/2 - Small Parts - X1/P1 Series - 1.0.2", Printer: "P1S"},
+		{ID: 3, Title: "1/2 - Large Parts - A1 - 1.0.2", Printer: "A1"},
+		{ID: 4, Title: "2/2 - Small Parts - A1 - 1.0.2", Printer: "A1"},
+		{ID: 5, Title: "A1 Mini, 0.12mm layer, 2 walls", Printer: "A1 mini"},
+		{ID: 6, Title: "2/2 - Small Parts, remix", Printer: "P1S"},
+	}
+	for pick, want := range map[int64][]int64{1: {1, 2}, 2: {2, 1}, 4: {4, 3}, 5: {5}} {
+		if got := partSet(ps, pick); !reflect.DeepEqual(got, want) {
+			t.Errorf("partSet(%d) = %v, want %v", pick, got, want)
+		}
+	}
+}

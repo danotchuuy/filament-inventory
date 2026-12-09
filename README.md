@@ -46,6 +46,8 @@ Simulated scans take the same code path as real ones.
 - **Refills.** The tag does not say whether a roll is a bare refill. A first scan weighing about nominal + refill core is taken to be a refill; anything else a spool. A part-used spool with roughly 785–885 g left lands in the same window, so check the type on the display and correct it in the spool's detail view if needed. When you load a refill onto a spool, press **Loaded onto a spool** there: it moves to a spool slot and switches to the spool's empty weight.
 - **Do I have enough.** Spools are matched on filament type and tag colour. The emptiest spool that still covers the job is offered first so part-used spools get finished. If no loaded spool is enough it says whether a refill is, or whether only the combined stock is.
 
+- **Check a model.** Paste a MakerWorld model link on **Check a Model**. The server reads the model's print profiles, adds up the grams of each filament across the selected ones, and matches each against stock of the same material by colour nearness (the designer's slicer colours are rarely an exact Bambu colour, so check the swatches). Whatever is missing or short goes into a list to order. If the linked profile is one part of a set ("1/2 …", "2/2 …"), the other parts for the same printer are selected with it. This uses the JSON endpoint MakerWorld's own pages call, which is not a documented API and may change or start refusing requests.
+
 Colour names are a rough guess from the tag's RGB value (the tag has no name). Edit them in the detail view.
 
 ## Build the station

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/danotchuuy/filament-inventory/internal/bambu"
+	"github.com/danotchuuy/filament-inventory/internal/makerworld"
 )
 
 //go:embed web
@@ -27,13 +28,14 @@ var webFS embed.FS
 type Server struct {
 	store *Store
 	token string
+	mw    *makerworld.Client
 
 	mu   sync.Mutex // serialises scans so two stations cannot claim one slot
 	last *ScanResult
 }
 
 func New(store *Store, stationToken string) *Server {
-	return &Server{store: store, token: stationToken}
+	return &Server{store: store, token: stationToken, mw: makerworld.NewClient()}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -57,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/filaments", s.handleFilaments)
 	mux.HandleFunc("GET /api/find", s.handleFind)
+	mux.HandleFunc("GET /api/makerworld", s.handleMakerworld)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	return mux

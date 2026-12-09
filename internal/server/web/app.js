@@ -156,6 +156,75 @@ async function find() {
   if (findState.grams) go();
 }
 
+// ---------- check a MakerWorld model ----------
+let modelState = { url: '', profiles: null, data: null };
+const hexSw = hex => `<span class="sw" style="background:${css(hex)}"></span>`;
+const rollsFor = g => { const n = Math.ceil(g / 1000); return `${n} × 1 kg roll${n > 1 ? 's' : ''}`; };
+async function loadModel() {
+  let path = 'makerworld?url=' + encodeURIComponent(modelState.url);
+  if (modelState.profiles) path += '&profiles=' + modelState.profiles.join(',');
+  modelState.data = await api('GET', path);
+  modelState.profiles = modelState.data.profiles.filter(p => p.selected).map(p => p.id);
+}
+function modelResult(d) {
+  const label = {
+    yes: ['yes', 'In stock'], refill: ['mid', 'In stock as a refill: load it first'], split: ['mid', 'Only across several rolls'],
+    short: ['no', 'Not enough'], unweighed: ['mid', 'In stock, not weighed'], missing: ['no', 'Not in stock'],
+  };
+  const reqRow = r => {
+    const m = r.matches[0], [cls, text] = label[r.status];
+    const detail = !m ? `Nothing within reach of this colour in ${esc(r.type)}`
+      : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness} colour</span><br>` +
+        (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left)</span>`
+          : `<span class="muted">${m.have_g} g weighed across ${m.rolls.length} roll${m.rolls.length > 1 ? 's' : ''}</span>`);
+    const more = r.matches.slice(1, 4).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} (${o.have_g} g)`).join(' &nbsp; ');
+    return `<tr><td>${hexSw(r.color_hex)}${esc(r.type)} <span class="muted">${esc(r.color_name)} #${esc(r.color_hex)}</span></td>
+      <td class="num">${r.grams} g</td><td class="verdict ${cls}" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
+      <td>${detail}${more ? `<div class="muted" style="margin-top:4px">Also: ${more}</div>` : ''}</td></tr>`;
+  };
+  const order = d.requirements.filter(r => r.short_g > 0);
+  const orderText = order.map(r => `${r.type} ${r.color_name} (#${r.color_hex}): ${r.short_g} g needed, ${rollsFor(r.short_g)}`).join('\n');
+  return `<div class="panel"><h2><a href="${esc(d.design.url)}" target="_blank" rel="noopener noreferrer">${esc(d.design.title)}</a></h2>
+    <h3>Print profiles to include</h3>
+    ${d.profiles.map(p => `<label style="display:block;color:var(--text);font-size:14px"><input type="checkbox" class="m-prof" value="${p.id}" ${p.selected ? 'checked' : ''}>
+      ${esc(p.title)} <span class="muted">${esc(p.printer)} · ${Math.round(p.weight_g)} g · ${p.filaments.length} filament${p.filaments.length === 1 ? '' : 's'}</span></label>`).join('')}
+    </div>
+    <div class="panel"><h2>Filament needed</h2>
+    ${d.requirements.length ? `<table><thead><tr><th>Model calls for</th><th class="num">Needed</th><th>Stock</th><th>Best match</th></tr></thead>
+      <tbody>${d.requirements.map(reqRow).join('')}</tbody></table>` : '<div class="empty">Select at least one profile.</div>'}
+    <p class="muted">Colours are the ones the designer sliced with, so stock is matched by nearness. Check the swatches before trusting a match.</p></div>
+    ${d.requirements.length ? `<div class="panel"><h2>To order</h2>${order.length
+      ? `<pre id="m-order" style="white-space:pre-wrap;margin:0 0 10px">${esc(orderText)}</pre><button id="m-copy">Copy list</button>`
+      : '<div class="verdict yes">Nothing. Stock covers every filament.</div>'}</div>` : ''}`;
+}
+async function model() {
+  main.innerHTML = `<div class="panel"><h2>Check a MakerWorld model</h2>
+    <div class="row"><label style="flex:1;min-width:260px">Model link <input id="m-url" value="${esc(modelState.url)}" placeholder="https://makerworld.com/en/models/..."></label>
+    <button class="primary" id="m-go">Check</button></div></div><div id="m-out"></div>`;
+  const show = () => {
+    const d = modelState.data;
+    if (!d) return;
+    $('#m-out').innerHTML = modelResult(d);
+    main.querySelectorAll('.m-prof').forEach(c => c.onchange = guard(async () => {
+      modelState.profiles = [...main.querySelectorAll('.m-prof:checked')].map(x => Number(x.value));
+      await loadModel(); show();
+    }));
+    const copy = $('#m-copy');
+    if (copy) copy.onclick = guard(async () => { await navigator.clipboard.writeText($('#m-order').textContent); toast('Copied'); });
+  };
+  const go = guard(async () => {
+    const url = $('#m-url').value.trim();
+    if (!url) return toast('Paste a MakerWorld model link');
+    modelState = { url, profiles: null, data: null };
+    $('#m-out').innerHTML = '<div class="panel empty">Asking MakerWorld…</div>';
+    try { await loadModel(); } catch (e) { $('#m-out').innerHTML = `<div class="panel empty">${esc(e.message)}</div>`; return; }
+    show();
+  });
+  $('#m-go').onclick = go;
+  $('#m-url').onkeydown = e => { if (e.key === 'Enter') go(); };
+  show();
+}
+
 // ---------- racks ----------
 async function racks() {
   const list = await api('GET', 'racks');
@@ -249,7 +318,7 @@ async function settings() {
   });
 }
 
-const pages = { inventory, find, racks, station, settings };
+const pages = { inventory, find, model, racks, station, settings };
 async function route() {
   const page = pages[location.hash.slice(1)] ? location.hash.slice(1) : 'inventory';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + page));
