@@ -29,13 +29,32 @@ function toast(msg) {
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 
 // ---------- inventory ----------
-let invFilter = { q: '', form: '', archived: false };
+let invFilter = { q: '', form: '', archived: false, summary: true };
+// A table of filament left, by filament type down and roll state across.
+function stockSummary(rows, states) {
+  const NONE = 'No state';
+  const cols = [...states.map(t => t.name), NONE].filter(c => rows.some(s => (s.state || NONE) === c));
+  const types = [...new Set(rows.map(s => s.detail || s.material || 'Unknown'))].sort((a, b) => a.localeCompare(b));
+  if (!types.length) return '';
+  const kg = g => (g / 1000).toFixed(g >= 10000 ? 1 : 2) + ' kg';
+  const cell = l => {
+    if (!l.length) return '<td class="num muted">–</td>';
+    const unweighed = l.filter(s => s.remaining_g == null).length;
+    return `<td class="num" title="${l.length} roll${l.length === 1 ? '' : 's'}${unweighed ? `, ${unweighed} not weighed` : ''}">${kg(l.reduce((t, s) => t + (s.remaining_g || 0), 0))} <span class="muted">(${l.length})</span></td>`;
+  };
+  const pick = (type, col) => rows.filter(s => (type == null || (s.detail || s.material || 'Unknown') === type) && (col == null || (s.state || NONE) === col));
+  return `<details class="panel" ${invFilter.summary ? 'open' : ''} id="summary"><summary><b>Summary</b> <span class="muted">filament left by type and state; rolls in brackets</span></summary>
+    <div style="overflow-x:auto"><table><thead><tr><th>Filament</th>${cols.map(c => `<th class="num">${esc(c)}</th>`).join('')}<th class="num">Total</th></tr></thead>
+    <tbody>${types.map(t => `<tr><td>${esc(t)}</td>${cols.map(c => cell(pick(t, c))).join('')}${cell(pick(t, null))}</tr>`).join('')}
+    <tr style="font-weight:600"><td>Total</td>${cols.map(c => cell(pick(null, c))).join('')}${cell(rows)}</tr></tbody></table></div></details>`;
+}
+
 async function inventory() {
-  const spools = await api('GET', 'spools' + (invFilter.archived ? '?archived=1' : ''));
+  const [spools, states] = await Promise.all([api('GET', 'spools' + (invFilter.archived ? '?archived=1' : '')), api('GET', 'states')]);
   const q = invFilter.q.toLowerCase();
   const rows = spools.filter(s => (!invFilter.form || s.form === invFilter.form) &&
     (!q || `${s.detail} ${s.color_name} ${s.location} ${s.note}`.toLowerCase().includes(q)));
-  main.innerHTML = `<div class="panel">
+  main.innerHTML = `${invFilter.archived ? '' : stockSummary(rows, states)}<div class="panel">
     <div class="row" style="margin-bottom:12px">
       <label>Search <input id="q" value="${esc(invFilter.q)}" placeholder="material, colour, rack"></label>
       <label>Type <select id="form"><option value="">All</option><option value="spool">Spools</option><option value="refill">Refills</option></select></label>
@@ -49,6 +68,7 @@ async function inventory() {
       <td>${where(s)}</td><td class="muted">${esc(when(s.weighed_at))}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${spools.length ? 'Nothing matches.' : 'No spools yet. Scan one at the station, or try the simulator on the Station tab.'}</div>`}
   </div>`;
+  if ($('#summary')) $('#summary').ontoggle = e => { invFilter.summary = e.target.open; };
   $('#form').value = invFilter.form; $('#arch').value = invFilter.archived ? '1' : '';
   $('#q').oninput = e => { invFilter.q = e.target.value; clearTimeout(inventory.t); inventory.t = setTimeout(() => inventory().then(() => { const i = $('#q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }), 250); };
   $('#form').onchange = e => { invFilter.form = e.target.value; inventory(); };
