@@ -81,9 +81,63 @@ type Requirement struct {
 	ColorName string       `json:"color_name"`
 	Grams     int          `json:"grams"`
 	Kit       *KitRef      `json:"kit"`
-	Status    string       `json:"status"` // best match's status, or "missing"
-	ShortG    int          `json:"short_g"`
+	Status    string       `json:"status"`  // best match's status, "incoming", or "missing"
+	ShortG    int          `json:"short_g"` // still to buy, after stock and rolls already on order
 	Matches   []StockMatch `json:"matches"`
+	Incoming  []Incoming   `json:"incoming"`
+}
+
+// Incoming is a purchased roll that has not been scanned in yet and would
+// serve a requirement.
+type Incoming struct {
+	Product   string `json:"product"`
+	Name      string `json:"name"`
+	ColorCode string `json:"color_code"`
+	Code      string `json:"code"`
+	Rolls     int    `json:"rolls"`
+	Grams     int    `json:"grams"`
+	OrderNo   string `json:"order_no"`
+	OrderedAt string `json:"ordered_at"`
+	// Exact means the purchase is the kit's own filament, matched by code.
+	// Otherwise it is a guess from the purchase's product and colour name,
+	// and is shown without being counted.
+	Exact bool `json:"exact"`
+}
+
+// addIncoming attaches rolls on order to a requirement. Exact ones count
+// towards what is still short; a requirement they cover fully is "incoming".
+func addIncoming(req *Requirement, orders []Order) {
+	req.Incoming = []Incoming{}
+	for _, o := range orders {
+		for _, it := range o.Items {
+			if it.Pending <= 0 {
+				continue
+			}
+			exact := req.Kit != nil && req.Kit.Code != "" && strings.EqualFold(it.Code, req.Kit.Code)
+			if !exact {
+				if req.Kit != nil && it.Code != "" {
+					continue // both sides have a code and they differ
+				}
+				d, ok := colorDelta(nameHex(it.Name), req.ColorHex)
+				if !ok || d > 30 || !strings.HasPrefix(strings.ToUpper(it.Product), req.Type) {
+					continue
+				}
+			}
+			req.Incoming = append(req.Incoming, Incoming{Product: it.Product, Name: it.Name, ColorCode: it.ColorCode,
+				Code: it.Code, Rolls: it.Pending, Grams: it.Pending * it.NominalG, OrderNo: o.OrderNo, OrderedAt: o.OrderedAt, Exact: exact})
+		}
+	}
+	if req.ShortG <= 0 {
+		return
+	}
+	for _, in := range req.Incoming {
+		if in.Exact {
+			req.ShortG = max(req.ShortG-in.Grams, 0)
+		}
+	}
+	if req.ShortG == 0 {
+		req.Status = "incoming"
+	}
 }
 
 var (
@@ -317,8 +371,9 @@ func pairKit(keys []reqKey, kits []makerworld.KitFilament, stock []Spool) map[in
 // profiles' colours, so how much of it is needed is unknown.
 type KitExtra struct {
 	makerworld.KitFilament
-	HaveG int     `json:"have_g"`
-	Rolls []Spool `json:"rolls"`
+	HaveG         int     `json:"have_g"`
+	Rolls         []Spool `json:"rolls"`
+	IncomingRolls int     `json:"incoming_rolls"` // bought, not scanned in yet
 }
 
 // ---- profiles ----
@@ -430,6 +485,11 @@ func (s *Server) handleMakerworld(w http.ResponseWriter, r *http.Request) {
 			need[k] += f.UsedG
 		}
 	}
+	orders, err := s.store.Orders()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
 	pairs := pairKit(keys, design.KitFilaments, stock)
 	reqs := []Requirement{}
 	paired := map[string]bool{}
@@ -439,7 +499,9 @@ func (s *Server) handleMakerworld(w http.ResponseWriter, r *http.Request) {
 			kit = &ref
 			paired[ref.SKU] = true
 		}
-		reqs = append(reqs, planRequirement(k.typ, k.color, int(math.Ceil(need[k])), kit, stock))
+		req := planRequirement(k.typ, k.color, int(math.Ceil(need[k])), kit, stock)
+		addIncoming(&req, orders)
+		reqs = append(reqs, req)
 	}
 	sort.SliceStable(reqs, func(i, j int) bool { return reqs[i].Grams > reqs[j].Grams })
 
@@ -454,6 +516,13 @@ func (s *Server) handleMakerworld(w http.ResponseWriter, r *http.Request) {
 				e.Rolls = append(e.Rolls, sp)
 				if sp.RemainingG != nil {
 					e.HaveG += *sp.RemainingG
+				}
+			}
+		}
+		for _, o := range orders {
+			for _, it := range o.Items {
+				if k.Code != "" && strings.EqualFold(it.Code, k.Code) {
+					e.IncomingRolls += it.Pending
 				}
 			}
 		}

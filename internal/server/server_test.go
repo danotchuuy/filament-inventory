@@ -311,6 +311,32 @@ func TestKitPlan(t *testing.T) {
 	if q := r["cbc6b8"]; q.Kit == nil || q.Kit.Code != "A01-W3" || q.Status != "missing" || q.ShortG != 17 {
 		t.Errorf("bone white: %+v", q)
 	}
+
+	// Rolls bought but not scanned in yet count towards what is short.
+	order := map[string]any{"order_no": "US1", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PLA Matte", "name": "Bone White", "code": "A01-W3", "qty": 1, "unit_cost_cents": 1091},
+		{"product": "PLA Matte", "name": "Terracotta", "code": "A01-R2", "qty": 1, "unit_cost_cents": 1091},
+		{"product": "PETG HF", "name": "Black", "code": "G02-K0", "qty": 1, "unit_cost_cents": 1500},
+	}}
+	if code := c.do("POST", "/api/orders", order, nil); code != 200 {
+		t.Fatalf("add order: %d", code)
+	}
+	c.do("GET", "/api/makerworld?url=42", nil, &p)
+	r = map[string]Requirement{}
+	for _, q := range p.Requirements {
+		r[q.ColorHex] = q
+	}
+	if q := r["cbc6b8"]; q.Status != "incoming" || q.ShortG != 0 || len(q.Incoming) != 1 || !q.Incoming[0].Exact || q.Incoming[0].OrderNo != "US1" {
+		t.Errorf("bone white on order: %+v", q)
+	}
+	if q := r["b15533"]; q.Status != "incoming" || q.ShortG != 0 || len(q.Incoming) != 1 {
+		t.Errorf("terracotta topped up by order: %+v", q)
+	}
+	// In stock already: the order is not needed, and another material's
+	// black is not offered.
+	if q := r["000000"]; q.Status != "yes" || len(q.Incoming) != 0 {
+		t.Errorf("black: %+v", q.Incoming)
+	}
 }
 
 func TestPartSet(t *testing.T) {
