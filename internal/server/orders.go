@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -30,6 +31,67 @@ type OrderItem struct {
 	Qty           int    `json:"qty"`
 	Received      int    `json:"received"`
 	Pending       int    `json:"pending"`
+
+	// A box is a pack or mystery box: the invoice does not say which
+	// filaments are in it, so it fills in as its rolls are scanned. Qty is
+	// then the number of rolls in it, 0 while that is unknown, and each
+	// roll's cost is its share of what the box cost.
+	Box          bool   `json:"box"`
+	Materials    string `json:"materials"`      // what it holds, like "PETG" or "PLA Basic"; several separated by commas; empty for anything
+	BoxCostCents int    `json:"box_cost_cents"` // paid for the whole box
+	OtherCents   int    `json:"other_cents"`    // the part of that which was not filament
+	Closed       bool   `json:"closed"`         // emptied by hand
+	Open         bool   `json:"open"`           // still taking rolls
+}
+
+// boxShare is the SQL for one roll's share of a box's cost.
+const boxShare = `MAX(i.box_cost_cents - i.other_cents, 0) / MAX(CASE WHEN i.qty > 0 THEN i.qty ELSE i.received END, 1)`
+
+type execer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+// resplit shares a box's cost again among the rolls that came out of it.
+// It does nothing for an ordinary item.
+func resplit(db execer, itemID int64) error {
+	_, err := db.Exec(`UPDATE spools SET cost_cents = (SELECT `+boxShare+` FROM order_items i WHERE i.id = ?)
+		WHERE order_item_id = ? AND EXISTS(SELECT 1 FROM order_items WHERE id = ? AND box = 1)`, itemID, itemID, itemID)
+	return err
+}
+
+// MatchBox finds an open box a newly received roll could have come out of.
+// A box that names the roll's material is preferred to one that takes
+// anything; among equals the oldest wins.
+func (s *Store) MatchBox(detail, material string) (*OrderItem, error) {
+	rows, err := s.db.Query(`SELECT i.id, i.product, i.materials FROM order_items i JOIN orders o ON o.id = i.order_id
+		WHERE i.box = 1 AND i.closed = 0 AND (i.qty = 0 OR i.received < i.qty) ORDER BY o.ordered_at, o.id, i.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var named, any *OrderItem
+	for rows.Next() {
+		it := &OrderItem{}
+		if err := rows.Scan(&it.ID, &it.Product, &it.Materials); err != nil {
+			return nil, err
+		}
+		if it.Materials == "" {
+			if any == nil {
+				any = it
+			}
+			continue
+		}
+		for _, m := range strings.Split(it.Materials, ",") {
+			m = strings.ToLower(strings.TrimSpace(m))
+			if m != "" && named == nil && (strings.HasPrefix(strings.ToLower(detail), m) || strings.EqualFold(material, m)) {
+				named = it
+			}
+		}
+	}
+	if named != nil {
+		return named, rows.Err()
+	}
+	return any, rows.Err()
 }
 
 type Order struct {
@@ -49,7 +111,8 @@ type Order struct {
 
 func (s *Store) Orders() ([]Order, error) {
 	rows, err := s.db.Query(`SELECT o.id, o.vendor, o.order_no, o.ordered_at, o.currency, o.note, o.invoice_id,
-		i.id, i.product, i.name, i.color_code, i.code, i.sku, i.form, i.nominal_g, i.unit_cost_cents, i.qty, i.received
+		i.id, i.product, i.name, i.color_code, i.code, i.sku, i.form, i.nominal_g, i.unit_cost_cents, i.qty, i.received,
+		i.box, i.materials, i.box_cost_cents, i.other_cents, i.closed, ` + boxShare + `
 		FROM orders o LEFT JOIN order_items i ON i.order_id = o.id ORDER BY o.ordered_at DESC, o.id DESC, i.id`)
 	if err != nil {
 		return nil, err
@@ -58,10 +121,12 @@ func (s *Store) Orders() ([]Order, error) {
 	out := []Order{}
 	for rows.Next() {
 		var o Order
-		var id, nominal, cost, qty, received, invoice sql.NullInt64
-		var product, name, colorCode, code, sku, form sql.NullString
+		var id, nominal, cost, qty, received, invoice, boxCost, other, share sql.NullInt64
+		var product, name, colorCode, code, sku, form, materials sql.NullString
+		var box, closed sql.NullBool
 		if err := rows.Scan(&o.ID, &o.Vendor, &o.OrderNo, &o.OrderedAt, &o.Currency, &o.Note, &invoice,
-			&id, &product, &name, &colorCode, &code, &sku, &form, &nominal, &cost, &qty, &received); err != nil {
+			&id, &product, &name, &colorCode, &code, &sku, &form, &nominal, &cost, &qty, &received,
+			&box, &materials, &boxCost, &other, &closed, &share); err != nil {
 			return nil, err
 		}
 		if len(out) == 0 || out[len(out)-1].ID != o.ID {
@@ -73,10 +138,19 @@ func (s *Store) Orders() ([]Order, error) {
 		}
 		if id.Valid {
 			cur := &out[len(out)-1]
-			cur.Items = append(cur.Items, OrderItem{ID: id.Int64, OrderID: cur.ID, Product: product.String, Name: name.String,
+			it := OrderItem{ID: id.Int64, OrderID: cur.ID, Product: product.String, Name: name.String,
 				ColorCode: colorCode.String, Code: code.String, SKU: sku.String, Form: form.String, NominalG: int(nominal.Int64),
 				UnitCostCents: int(cost.Int64), Qty: int(qty.Int64), Received: int(received.Int64),
-				Pending: max(int(qty.Int64-received.Int64), 0)})
+				Pending: max(int(qty.Int64-received.Int64), 0)}
+			if box.Bool {
+				it.Box, it.Materials, it.BoxCostCents, it.OtherCents, it.Closed = true, materials.String, int(boxCost.Int64), int(other.Int64), closed.Bool
+				it.UnitCostCents = int(share.Int64)
+				it.Open = !it.Closed && (it.Qty == 0 || it.Received < it.Qty)
+				if !it.Open {
+					it.Pending = 0
+				}
+			}
+			cur.Items = append(cur.Items, it)
 		}
 	}
 	return out, rows.Err()
@@ -95,9 +169,10 @@ func (s *Store) AddOrder(o Order) error {
 	}
 	id, _ := res.LastInsertId()
 	for _, it := range o.Items {
-		if _, err := tx.Exec(`INSERT INTO order_items(order_id, product, name, color_code, code, sku, form, nominal_g, unit_cost_cents, qty)
-			VALUES(?,?,?,?,?,?,?,?,?,?)`, id, it.Product, it.Name, it.ColorCode, strings.ToUpper(it.Code), it.SKU, it.Form,
-			it.NominalG, it.UnitCostCents, it.Qty); err != nil {
+		if _, err := tx.Exec(`INSERT INTO order_items(order_id, product, name, color_code, code, sku, form, nominal_g, unit_cost_cents, qty,
+			box, materials, box_cost_cents, other_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, it.Product, it.Name, it.ColorCode,
+			strings.ToUpper(it.Code), it.SKU, it.Form, it.NominalG, it.UnitCostCents, it.Qty,
+			it.Box, it.Materials, it.BoxCostCents, it.OtherCents); err != nil {
 			return err
 		}
 	}
@@ -109,7 +184,7 @@ func (s *Store) AddOrder(o Order) error {
 // code match on product name, but only when that is unambiguous.
 func (s *Store) MatchPending(variantID, detail string) (*OrderItem, error) {
 	const sel = `SELECT i.id, i.name, i.form, i.unit_cost_cents FROM order_items i JOIN orders o ON o.id = i.order_id
-		WHERE i.received < i.qty AND `
+		WHERE i.box = 0 AND i.received < i.qty AND `
 	const order = ` ORDER BY o.ordered_at, o.id, i.id`
 	read := func(q string, arg string) ([]OrderItem, error) {
 		rows, err := s.db.Query(sel+q+order, arg)
@@ -162,14 +237,17 @@ func (s *Store) LinkSpool(spoolID, itemID int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	var cost int
+	var cost, qty, received int
 	var form string
-	err = tx.QueryRow(`SELECT unit_cost_cents, form FROM order_items WHERE id = ? AND received < qty`, itemID).Scan(&cost, &form)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNonePending
-	}
-	if err != nil {
+	var box, closed bool
+	err = tx.QueryRow(`SELECT unit_cost_cents, form, qty, received, box, closed FROM order_items WHERE id = ?`, itemID).
+		Scan(&cost, &form, &qty, &received, &box, &closed)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	// A box whose roll count is not known takes rolls until it is closed.
+	if err != nil || closed || received >= qty && !(box && qty == 0) {
+		return ErrNonePending
 	}
 	if err := unlink(tx, spoolID); err != nil {
 		return err
@@ -186,10 +264,20 @@ func (s *Store) LinkSpool(spoolID, itemID int64) error {
 	if _, err := tx.Exec(q, args...); err != nil {
 		return err
 	}
+	if err := resplit(tx, itemID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 func unlink(tx *sql.Tx, spoolID int64) error {
+	var old sql.NullInt64
+	if err := tx.QueryRow(`SELECT order_item_id FROM spools WHERE id = ?`, spoolID).Scan(&old); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if old.Valid {
+		defer resplit(tx, old.Int64) // the rolls left in a box share its cost again
+	}
 	if _, err := tx.Exec(`UPDATE order_items SET received = MAX(received - 1, 0)
 		WHERE id = (SELECT order_item_id FROM spools WHERE id = ?)`, spoolID); err != nil {
 		return err
@@ -255,6 +343,11 @@ func (s *Server) handleAddOrder(w http.ResponseWriter, r *http.Request) {
 		case it.Product == "" && it.Name == "":
 			fail(w, http.StatusBadRequest, "item %d needs a product or a colour name", i+1)
 			return
+		case it.Box && (it.Qty < 0 || it.Qty > 500 || it.BoxCostCents < 0 || it.OtherCents < 0 || it.NominalG < 0):
+			fail(w, http.StatusBadRequest, "item %d: a box holds 0-500 rolls and its cost must not be negative", i+1)
+			return
+		case it.Box:
+			it.Materials, it.Code, it.UnitCostCents = strings.TrimSpace(it.Materials), "", 0
 		case it.Qty < 1 || it.Qty > 500 || it.UnitCostCents < 0 || it.NominalG < 0:
 			fail(w, http.StatusBadRequest, "item %d: quantity must be 1-500 and cost must not be negative", i+1)
 			return
@@ -284,6 +377,9 @@ func (s *Server) handlePatchItem(w http.ResponseWriter, r *http.Request) {
 		Qty           *int    `json:"qty"`
 		UnitCostCents *int    `json:"unit_cost_cents"`
 		Code          *string `json:"code"`
+		Closed        *bool   `json:"closed"`      // a box: emptied, or opened again
+		OtherCents    *int    `json:"other_cents"` // a box: what was in it besides filament
+		Materials     *string `json:"materials"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -296,7 +392,9 @@ func (s *Server) handlePatchItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Never below what has already arrived.
-		errs = append(errs, s.store.Exec(`UPDATE order_items SET qty = MAX(?, received) WHERE id = ?`, *req.Qty, id))
+		// A box may go back to 0, meaning its roll count is not known.
+		errs = append(errs, s.store.Exec(`UPDATE order_items SET qty = CASE WHEN box = 1 AND ? = 0 THEN 0 ELSE MAX(?, received) END
+			WHERE id = ?`, *req.Qty, *req.Qty, id))
 	}
 	if req.UnitCostCents != nil && *req.UnitCostCents >= 0 {
 		errs = append(errs, s.store.Exec(`UPDATE order_items SET unit_cost_cents = ? WHERE id = ?`, *req.UnitCostCents, id))
@@ -304,6 +402,19 @@ func (s *Server) handlePatchItem(w http.ResponseWriter, r *http.Request) {
 	if req.Code != nil {
 		errs = append(errs, s.store.Exec(`UPDATE order_items SET code = ? WHERE id = ?`, strings.ToUpper(strings.TrimSpace(*req.Code)), id))
 	}
+	if req.OtherCents != nil && *req.OtherCents >= 0 {
+		errs = append(errs, s.store.Exec(`UPDATE order_items SET other_cents = ? WHERE id = ? AND box = 1`, *req.OtherCents, id))
+	}
+	if req.Materials != nil {
+		errs = append(errs, s.store.Exec(`UPDATE order_items SET materials = ? WHERE id = ? AND box = 1`, strings.TrimSpace(*req.Materials), id))
+	}
+	if req.Closed != nil && *req.Closed {
+		// What came out of it is what was in it.
+		errs = append(errs, s.store.Exec(`UPDATE order_items SET closed = 1, qty = received WHERE id = ? AND box = 1`, id))
+	} else if req.Closed != nil {
+		errs = append(errs, s.store.Exec(`UPDATE order_items SET closed = 0, qty = 0 WHERE id = ? AND box = 1`, id))
+	}
+	errs = append(errs, resplit(s.store.db, id))
 	if err := errors.Join(errs...); err != nil {
 		failErr(w, err)
 		return
@@ -315,7 +426,7 @@ func (s *Server) handlePatchItem(w http.ResponseWriter, r *http.Request) {
 
 var (
 	itemRe   = regexp.MustCompile(`^(.*?)\s*\((\d{5})\)(.*)$`)
-	invSkuRe = regexp.MustCompile(`\b([A-Z]\d{2}-[A-Z0-9]{2})-\d\.\d+-\d+[-A-Z0-9]*`)
+	invSkuRe = regexp.MustCompile(`\b([A-Z]\d{2}-[A-Z0-9]{2,3})-\d\.\d+-\d+[-A-Z0-9]*`)
 	moneyRe  = regexp.MustCompile(`(?:[$€£]|USD|EUR|GBP|CAD|AUD)\s*(\d{1,4}(?:[.,]\d{3})*[.,]\d{2})|(\d{1,4}[.,]\d{2})\s*(?:USD|EUR|GBP|CAD|AUD|€)`)
 	qtyRe    = regexp.MustCompile(`(?i)(?:\bqty\.?|\bquantity|[x×])\s*:?\s*(\d{1,3})\b|\b(\d{1,3})\s*[x×](?:\s|$)`)
 	kgRe     = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*kg\b`)
@@ -459,6 +570,13 @@ var (
 	bblDateRe   = regexp.MustCompile(`Invoice Date:\s*(\d{4}-\d{2}-\d{2})`)
 	bblTotalRe  = regexp.MustCompile(`Grand total\s+\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})`)
 	cellRe      = regexp.MustCompile(`\s{2,}`)
+
+	// A multi-roll pack: a filament SKU whose colour part is several
+	// colours run together, like A00-KWDG-1.75-4000-SPL.
+	packSkuRe   = regexp.MustCompile(`^[A-Z]\d{2}-[A-Z0-9]+-\d\.\d+-(\d{3,5})\b`)
+	packCountRe = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*kg\s*[*x×]\s*(\d{1,2})\b`)
+	boxWordRe   = regexp.MustCompile(`(?i)\b(mystery|pack|bundle|box)\b`)
+	familyRe    = regexp.MustCompile(`(?i)\b(?:PLA|PETG|ABS|ASA|TPU|PAHT|PA6?|PC|PVA|PET|PPS|PPA)\b(?:[ -](?:Basic|Matte|Silk|Translucent|HF|CF|GF|Galaxy|Sparkle|Metal|Marble|Glow|Tough|Aero|Wood|Lite|Dynamic)\b)?`)
 )
 
 // parseBambuInvoice reads the invoice PDF the Bambu Lab store issues, as
@@ -549,6 +667,13 @@ func parseBambuInvoice(text string) Order {
 		code := invSkuRe.FindStringSubmatch(it.SKU)
 		m := itemRe.FindStringSubmatch(v)
 		if code == nil || m == nil {
+			if box, ok := readBox(it, v, linePaid); ok {
+				// One box per unit bought, so each fills and closes on its own.
+				for n := it.Qty; n > 0; n-- {
+					o.Items = append(o.Items, box)
+				}
+				continue
+			}
 			// Kits, empty spools, printer parts: not something to scan in.
 			name := it.Product
 			if it.Qty > 1 {
@@ -589,6 +714,42 @@ func parseBambuInvoice(text string) Order {
 	return o
 }
 
+// readBox turns an invoice line that names no single filament into a box,
+// if it is one: a multi-roll pack or a mystery box. it carries the line's
+// product, SKU and quantity; v is its variant text. What the box holds is
+// read from the filament types its name and variant mention.
+func readBox(it OrderItem, v string, linePaid int) (OrderItem, bool) {
+	pack := packSkuRe.FindStringSubmatch(it.SKU)
+	var families []string
+	for _, f := range familyRe.FindAllString(it.Product+" / "+v, -1) {
+		f = strings.ReplaceAll(f, "-", " ")
+		if !slices.ContainsFunc(families, func(x string) bool { return strings.EqualFold(x, f) }) {
+			families = append(families, f)
+		}
+	}
+	if pack == nil && !(boxWordRe.MatchString(it.Product) && len(families) > 0) {
+		return OrderItem{}, false
+	}
+	box := OrderItem{Product: it.Product, SKU: it.SKU, NominalG: 1000, Box: true, Materials: strings.Join(families, ", "),
+		BoxCostCents: (linePaid + it.Qty/2) / it.Qty}
+	low := strings.ToLower(v)
+	switch {
+	case strings.Contains(low, "refill"):
+		box.Form = "refill"
+	case strings.Contains(low, "spool"):
+		box.Form = "spool"
+	}
+	if m := packCountRe.FindStringSubmatch(v); m != nil {
+		f, _ := strconv.ParseFloat(m[1], 64)
+		box.NominalG = int(f*1000 + 0.5)
+		box.Qty, _ = strconv.Atoi(m[2])
+	} else if pack != nil {
+		g, _ := strconv.Atoi(pack[1])
+		box.Qty = g / 1000
+	}
+	return box, true
+}
+
 // ---- placing a roll that cannot be scanned yet ----
 
 // PlaceUnscanned takes one waiting roll of a purchase into the inventory
@@ -596,7 +757,7 @@ func parseBambuInvoice(text string) Order {
 // read. It is taken to be unopened, so it counts as full.
 func (s *Store) PlaceUnscanned(itemID int64, form string) (int64, error) {
 	var it OrderItem
-	err := s.db.QueryRow(`SELECT product, name, code, form, nominal_g FROM order_items WHERE id = ? AND received < qty`, itemID).
+	err := s.db.QueryRow(`SELECT product, name, code, form, nominal_g FROM order_items WHERE id = ? AND box = 0 AND received < qty`, itemID).
 		Scan(&it.Product, &it.Name, &it.Code, &it.Form, &it.NominalG)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNonePending

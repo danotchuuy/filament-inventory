@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -780,5 +781,140 @@ func TestUsedFlagMigration(t *testing.T) {
 		if st.Used != strings.HasPrefix(st.Name, "Partial ") {
 			t.Errorf("%q: used = %v", st.Name, st.Used)
 		}
+	}
+}
+
+func TestBoxes(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "any", "rows": 2, "slots_per_row": 6}, nil)
+	var orders []Order
+	if code := c.do("POST", "/api/orders", map[string]any{"order_no": "US9", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PLA Basic Starter Classic Pack", "box": true, "materials": "PLA Basic", "form": "spool", "qty": 4, "box_cost_cents": 5564},
+		{"product": "Holiday PETG Mystery Box", "box": true, "materials": "PETG", "qty": 0, "box_cost_cents": 4094},
+	}}, &orders); code != 200 {
+		t.Fatalf("add order: status %d", code)
+	}
+	pack, box := orders[0].Items[0], orders[0].Items[1]
+	if !pack.Open || pack.Pending != 4 || pack.UnitCostCents != 1391 || !box.Open || box.Pending != 0 {
+		t.Errorf("as saved: %+v / %+v", pack, box)
+	}
+	n := 0
+	scan := func(detail, mode string) ScanResult {
+		t.Helper()
+		n++
+		var res ScanResult
+		body := map[string]any{"tray_uid": fmt.Sprintf("%032x", 0xb0c5+n), "detail": detail, "variant_id": fmt.Sprintf("Z%02d-X0", n),
+			"color_hex": "336699", "nominal_g": 1000, "gross_g": 1250, "mode": mode}
+		if code := c.do("POST", "/api/sim/scan", body, &res); code != 200 {
+			t.Fatalf("scan: status %d", code)
+		}
+		return res
+	}
+	cost := func(id int64) int {
+		t.Helper()
+		var all []Spool
+		c.do("GET", "/api/spools", nil, &all)
+		for _, sp := range all {
+			if sp.ID == id && sp.CostCents != nil {
+				return *sp.CostCents
+			}
+		}
+		return -1
+	}
+	// Outside receive mode a stray roll is not taken to be from a box.
+	if r := scan("PLA Basic", ""); r.Spool.CostCents != nil {
+		t.Errorf("normal scan was put in a box: %+v", r.Spool)
+	}
+	// Receiving: each roll goes to the box that names its material. A
+	// pack of known size costs the same per roll from the start.
+	a := scan("PLA Basic", "receive")
+	if cost(a.Spool.ID) != 1391 || a.Spool.Form != "spool" || a.Spool.State != "New spool, wrapped" {
+		t.Errorf("pack roll: %d %s %q", cost(a.Spool.ID), a.Spool.Form, a.Spool.State)
+	}
+	// A mystery box's cost is shared among however many rolls turn up.
+	p1 := scan("PETG HF", "receive")
+	if cost(p1.Spool.ID) != 4094 {
+		t.Errorf("first box roll: %d", cost(p1.Spool.ID))
+	}
+	p2 := scan("PETG Translucent", "receive")
+	if cost(p1.Spool.ID) != 2047 || cost(p2.Spool.ID) != 2047 {
+		t.Errorf("two box rolls: %d %d", cost(p1.Spool.ID), cost(p2.Spool.ID))
+	}
+	// Part of the box was not filament.
+	item := "/api/order-items/" + itoa(box.ID)
+	c.do("PATCH", item, map[string]any{"other_cents": 1000}, nil)
+	if cost(p1.Spool.ID) != 1547 {
+		t.Errorf("after setting other items: %d", cost(p1.Spool.ID))
+	}
+	// A roll moved out of the box leaves the whole cost to the other.
+	c.do("PATCH", "/api/spools/"+itoa(p2.Spool.ID), map[string]any{"order_item_id": nil}, nil)
+	if cost(p1.Spool.ID) != 3094 {
+		t.Errorf("after unlinking one: %d", cost(p1.Spool.ID))
+	}
+	// Emptied: it takes no more, and the next PETG roll matches nothing.
+	c.do("PATCH", item, map[string]any{"closed": true}, &orders)
+	if b := orders[0].Items[1]; b.Open || b.Qty != 1 || b.Received != 1 {
+		t.Errorf("closed box: %+v", b)
+	}
+	if r := scan("PETG HF", "receive"); r.Message != "Received, but not on any order" || r.Spool.CostCents != nil {
+		t.Errorf("after closing: %q %+v", r.Message, r.Spool.CostCents)
+	}
+	// A box cannot be placed unscanned: nobody knows what the roll is.
+	if code := c.do("POST", "/api/order-items/"+itoa(pack.ID)+"/place", map[string]any{}, nil); code != http.StatusConflict {
+		t.Errorf("place from a box: status %d", code)
+	}
+}
+
+func TestParseBoxes(t *testing.T) {
+	text := `
+PLA Basic Starter Classic Pack
+SKU: A00-KWDG-1.75-4000-                                             COUNTY(1%)
+SPL                                1            $71.96     $18.97                   $2.65     $52.99
+Variant: Filament with spool /                                       STATE(4%)
+1kg*4
+
+Lithophane LED Backlight
+                                                                     COUNTY(1%)
+Board Kit
+                                   4            $16.49       $6.60                  $2.96     $59.36
+SKU: B-KC010
+                                                                     STATE(4%)
+
+            Holiday PETG Mystery Box                                                   COUNTY(1%)
+            SKU: MB-FL-BFPTG                   1              $38.99                                   $1.95     $38.99
+            Variant: Inc. Beginner PETG                                                STATE(4%)
+
+            Holiday Aesthetic Mystery Box
+                                                                                       COUNTY(1%)
+            SKU: MB-FL-BFAES
+                                               2              $53.99                                   $5.40    $107.98
+            Variant: Inc. Beginner PLA &
+                                                                                       STATE(4%)
+            Aesthetic PLA
+
+             Gift
+            PETG Matte
+            SKU: G03-G01-1.75-1000-SPL         1              $16.99         $16.99                    $0.00      $0.00
+            Variant: Avocado Green(35501) /
+            Filament with spool / 1kg
+`
+	o := parseBambuInvoice(text)
+	if len(o.Items) != 5 || len(o.Skipped) != 1 {
+		t.Fatalf("items %+v, skipped %v", o.Items, o.Skipped)
+	}
+	pack, petg, aes, gift := o.Items[0], o.Items[1], o.Items[2], o.Items[4]
+	if !pack.Box || pack.Qty != 4 || pack.Materials != "PLA Basic" || pack.Form != "spool" || pack.BoxCostCents != 5564 {
+		t.Errorf("pack: %+v", pack)
+	}
+	if !petg.Box || petg.Qty != 0 || petg.Materials != "PETG" || petg.BoxCostCents != 4094 {
+		t.Errorf("PETG box: %+v", petg)
+	}
+	// Two of the same box bought on one line are two boxes.
+	if !aes.Box || aes.Materials != "PLA" || aes.BoxCostCents != 5669 || !o.Items[3].Box {
+		t.Errorf("aesthetic boxes: %+v", aes)
+	}
+	// A colour part of three characters is still a single filament.
+	if gift.Box || gift.Code != "G03-G01" || gift.Name != "Avocado Green (gift)" || gift.Form != "spool" {
+		t.Errorf("gift: %+v", gift)
 	}
 }

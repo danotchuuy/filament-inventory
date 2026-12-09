@@ -207,6 +207,11 @@ func Open(path string) (*Store, error) {
 		{"spools", "state_id INTEGER REFERENCES states(id) ON DELETE SET NULL"},
 		{"spools", "unscanned INTEGER NOT NULL DEFAULT 0"},
 		{"states", "used INTEGER NOT NULL DEFAULT 0"},
+		{"order_items", "box INTEGER NOT NULL DEFAULT 0"},
+		{"order_items", "materials TEXT NOT NULL DEFAULT ''"},
+		{"order_items", "box_cost_cents INTEGER NOT NULL DEFAULT 0"},
+		{"order_items", "other_cents INTEGER NOT NULL DEFAULT 0"},
+		{"order_items", "closed INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var n int
 		name, _, _ := strings.Cut(c[1], " ")

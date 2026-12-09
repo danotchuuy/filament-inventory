@@ -110,8 +110,8 @@ func addIncoming(req *Requirement, orders []Order) {
 	req.Incoming = []Incoming{}
 	for _, o := range orders {
 		for _, it := range o.Items {
-			if it.Pending <= 0 {
-				continue
+			if it.Pending <= 0 || it.Box {
+				continue // nobody knows what is in a box until it is scanned
 			}
 			exact := req.Kit != nil && req.Kit.Code != "" && strings.EqualFold(it.Code, req.Kit.Code)
 			if !exact {

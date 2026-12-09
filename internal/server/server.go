@@ -179,6 +179,13 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 		if err != nil {
 			return nil, err
 		}
+		// While a shipment is being received, a roll no order names may
+		// have come out of a pack or mystery box.
+		if item == nil && opt.Receive {
+			if item, err = s.store.MatchBox(tag.Detail, tag.Material); err != nil {
+				return nil, err
+			}
+		}
 		if item != nil {
 			err := s.store.LinkSpool(id, item.ID)
 			if err != nil && !errors.Is(err, ErrNonePending) {

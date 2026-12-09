@@ -60,7 +60,7 @@ async function inventory() {
 async function spoolDialog(id) {
   const [{ spool: s, weighings, same_filament }, racks, orders] = await Promise.all([api('GET', 'spools/' + id), api('GET', 'racks'), api('GET', 'orders')]);
   const states = await api('GET', 'states');
-  const pendingOpts = orders.flatMap(o => o.items.filter(i => i.pending > 0 || i.id === s.order_item_id).map(i =>
+  const pendingOpts = orders.flatMap(o => o.items.filter(i => i.pending > 0 || i.open || i.id === s.order_item_id).map(i =>
     `<option value="${i.id}" ${i.id === s.order_item_id ? 'selected' : ''}>${esc(i.product)} ${esc(i.name)} · ${esc(money(i.unit_cost_cents, o.currency))} · ${esc(o.order_no || o.ordered_at)}</option>`));
   const free = racks.flatMap(r => r.slots.filter(x => !x.spool).map(x =>
     `<option value="${x.id}">${esc(r.name)}${x.side ? ' / Side ' + esc(x.side) : ''} / Row ${x.row} / Slot ${x.slot}</option>`));
@@ -263,7 +263,8 @@ const blankItem = () => ({ product: '', name: '', color_code: '', code: '', form
 let draft = { vendor: 'Bambu Lab', order_no: '', ordered_at: '', currency: 'USD', items: [blankItem()], text: '', invoice_id: null };
 async function purchases() {
   const orders = await api('GET', 'orders');
-  const pending = orders.flatMap(o => o.items.filter(i => i.pending > 0).map(i => ({ ...i, o })));
+  const pending = orders.flatMap(o => o.items.filter(i => !i.box && i.pending > 0).map(i => ({ ...i, o })));
+  const boxes = orders.flatMap(o => o.items.filter(i => i.box && i.open).map(i => ({ ...i, o })));
   const itemName = i => `${esc(i.product)} ${esc(i.name)}${i.color_code ? ` <span class="muted">(${esc(i.color_code)})</span>` : ''}`;
   const formOpt = v => ['', 'refill', 'spool'].map(f => `<option value="${f}" ${f === v ? 'selected' : ''}>${f || 'not stated'}</option>`).join('');
   main.innerHTML = `<div class="panel"><h2>Waiting to be scanned</h2>
@@ -276,6 +277,17 @@ async function purchases() {
           <button data-drop="${i.id}" data-recv="${i.received}" title="Stop waiting for the rest of this item">Not coming</button></td></tr>`).join('')}</tbody></table>
       <p class="muted">Scanning a new spool at the station takes the oldest waiting roll with the same tag code off this list and gives the spool its cost. Rolls without a code are matched on the product name when only one colour of it is waiting; otherwise link them from the spool's detail view. A roll whose tag cannot be read through its wrapping can be put in a rack with Place; it joins the inventory as unopened and takes on its tag the first time that is scanned.</p>`
       : '<div class="empty">Nothing is waiting. Add an order below when you buy filament.</div>'}</div>
+
+    ${boxes.length ? `<div class="panel"><h2>Boxes being unpacked</h2>
+      <table><thead><tr><th>Box</th><th>Holds</th><th class="num">Rolls scanned</th><th class="num">Each</th><th class="num">Not filament</th><th>Order</th><th></th></tr></thead>
+      <tbody>${boxes.map(i => `<tr><td>${esc(i.product)}</td><td>${esc(i.materials) || '<span class="muted">anything</span>'}</td>
+        <td class="num">${i.received}${i.qty ? ` of ${i.qty}` : ' so far'}</td>
+        <td class="num">${esc(money(i.unit_cost_cents, i.o.currency))}</td><td class="num">${esc(money(i.other_cents, i.o.currency))}</td>
+        <td class="muted">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
+        <td><button data-boxqty="${i.id}" title="Say how many rolls were in the box">Roll count</button>
+          <button data-boxother="${i.id}" title="The part of the price that paid for things other than filament">Not filament</button>
+          <button data-boxclose="${i.id}" title="Everything in it has been scanned">Box is empty</button></td></tr>`).join('')}</tbody></table>
+      <p class="muted">A pack or mystery box does not say which filaments are in it. While the station is in Receiving shipment mode, a new roll that no order names goes to the oldest open box that holds its material, and the box's price is shared equally among its rolls. To move a roll to another box, change its purchase in the roll's detail view.</p></div>` : ''}
 
     <div class="panel"><h2>Add an order</h2>
     <div class="row" style="margin-bottom:12px"><label>Upload a Bambu Lab invoice (PDF) <input id="p-file" type="file" accept="application/pdf,.pdf"></label>
@@ -290,7 +302,14 @@ async function purchases() {
       <label>Currency <input id="p-cur" value="${esc(draft.currency)}" style="width:70px" maxlength="3"></label>
     </div>
     <table style="margin-top:10px"><thead><tr><th>Product</th><th>Colour name</th><th>Colour code</th><th>Tag code</th><th>Type</th><th>Grams</th><th>Qty</th><th>Price each</th><th></th></tr></thead>
-    <tbody>${draft.items.map((it, n) => `<tr data-n="${n}">
+    <tbody>${draft.items.map((it, n) => it.box ? `<tr data-n="${n}">
+      <td><input data-f="product" value="${esc(it.product)}" placeholder="Mystery box" style="width:120px"></td>
+      <td colspan="3">Box holding <input data-f="materials" value="${esc(it.materials)}" placeholder="any filament" title="Filament types in it, like PETG or PLA Basic; several separated by commas" style="width:190px"></td>
+      <td><select data-f="form">${formOpt(it.form)}</select></td>
+      <td><input data-f="nominal_g" type="number" min="0" value="${esc(it.nominal_g)}" style="width:80px"></td>
+      <td><input data-f="qty" type="number" min="0" value="${esc(it.qty || '')}" placeholder="?" title="Rolls in the box; leave empty if unknown" style="width:64px"></td>
+      <td><input data-f="cost" type="number" min="0" step="0.01" value="${esc(it.cost)}" title="Price of the whole box" style="width:90px"></td>
+      <td><button data-rm="${n}" title="Remove this line">✕</button></td></tr>` : `<tr data-n="${n}">
       <td><input data-f="product" value="${esc(it.product)}" placeholder="PLA Basic" style="width:120px"></td>
       <td><input data-f="name" value="${esc(it.name)}" placeholder="Black" style="width:150px"></td>
       <td><input data-f="color_code" value="${esc(it.color_code)}" placeholder="10101" style="width:80px"></td>
@@ -300,15 +319,15 @@ async function purchases() {
       <td><input data-f="qty" type="number" min="1" value="${esc(it.qty)}" style="width:64px"></td>
       <td><input data-f="cost" type="number" min="0" step="0.01" value="${esc(it.cost)}" style="width:90px"></td>
       <td><button data-rm="${n}" title="Remove this line">✕</button></td></tr>`).join('')}</tbody></table>
-    <div class="row" style="margin-top:10px"><button id="p-add">Add a line</button><button class="primary" id="p-save">Save order</button></div>
+    <div class="row" style="margin-top:10px"><button id="p-add">Add a line</button><button id="p-addbox">Add a box</button><button class="primary" id="p-save">Save order</button></div>
     <p class="muted">The tag code (like A00-K0) is what lets a scan find its purchase. It is the start of the store SKU and is shown in a spool's detail view under Tag.</p></div>
 
     <div class="panel"><h2>Orders</h2>
-    ${orders.length ? orders.map(o => `<h3>${esc(o.vendor)} ${esc(o.order_no)} <span class="muted">${esc(o.ordered_at)} · ${esc(money(o.items.reduce((t, i) => t + i.unit_cost_cents * i.qty, 0), o.currency))}</span>
+    ${orders.length ? orders.map(o => `<h3>${esc(o.vendor)} ${esc(o.order_no)} <span class="muted">${esc(o.ordered_at)} · ${esc(money(o.items.reduce((t, i) => t + (i.box ? i.box_cost_cents : i.unit_cost_cents * i.qty), 0), o.currency))}</span>
       ${o.invoice_id ? `<a href="/api/invoices/${o.invoice_id}" target="_blank" rel="noopener" style="font-weight:400">invoice PDF</a>` : ''}
       <button class="danger" data-delorder="${o.id}" style="float:right">Delete</button></h3>
-      <table>${o.items.map(i => `<tr><td>${itemName(i)}</td><td class="muted">${esc(i.code)}</td><td class="num">${i.qty} × ${esc(money(i.unit_cost_cents, o.currency))}</td>
-        <td class="num">${i.received} received${i.pending ? `, ${i.pending} waiting` : ''}</td></tr>`).join('')}</table>`).join('')
+      <table>${o.items.map(i => `<tr><td>${itemName(i)}</td><td class="muted">${esc(i.code)}</td><td class="num">${i.box ? `box, ${esc(money(i.box_cost_cents, o.currency))}` : `${i.qty} × ${esc(money(i.unit_cost_cents, o.currency))}`}</td>
+        <td class="num">${i.received} received${i.pending ? `, ${i.pending} waiting` : ''}${i.box ? (i.open ? ', open' : ` <button data-boxopen="${i.id}" title="Let it take more rolls">Reopen</button>`) : ''}</td></tr>`).join('')}</table>`).join('')
       : '<div class="empty">No orders yet.</div>'}</div>`;
 
   const sync = () => {
@@ -316,9 +335,10 @@ async function purchases() {
     main.querySelectorAll('tr[data-n]').forEach(tr => tr.querySelectorAll('[data-f]').forEach(el => { draft.items[tr.dataset.n][el.dataset.f] = el.value; }));
   };
   $('#p-add').onclick = () => { sync(); draft.items.push(blankItem()); purchases(); };
+  $('#p-addbox').onclick = () => { sync(); draft.items.push({ ...blankItem(), box: true, materials: '', qty: 0 }); purchases(); };
   main.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { sync(); draft.items.splice(Number(b.dataset.rm), 1); if (!draft.items.length) draft.items.push(blankItem()); purchases(); });
   const fill = o => {
-    if (o.items.length) draft.items = o.items.map(i => ({ ...i, cost: i.unit_cost_cents ? (i.unit_cost_cents / 100).toFixed(2) : '' }));
+    if (o.items.length) draft.items = o.items.map(i => { const c = i.box ? i.box_cost_cents : i.unit_cost_cents; return { ...i, cost: c ? (c / 100).toFixed(2) : '' }; });
     if (o.order_no) draft.order_no = o.order_no;
     if (o.ordered_at) draft.ordered_at = o.ordered_at;
     if (o.vendor) draft.vendor = o.vendor;
@@ -340,7 +360,10 @@ async function purchases() {
   });
   $('#p-save').onclick = guard(async () => {
     sync();
-    const items = draft.items.filter(i => i.product.trim() || i.name.trim()).map(i => ({
+    const items = draft.items.filter(i => i.product.trim() || i.name.trim()).map(i => i.box ? {
+      product: i.product, box: true, materials: i.materials || '', form: i.form, sku: i.sku || '',
+      nominal_g: Number(i.nominal_g) || 1000, qty: Number(i.qty) || 0, box_cost_cents: i.cost === '' ? 0 : toCents(i.cost),
+    } : ({
       product: i.product, name: i.name, color_code: i.color_code, code: i.code, form: i.form, sku: i.sku || '',
       nominal_g: Number(i.nominal_g) || 1000, qty: Number(i.qty) || 1, unit_cost_cents: i.cost === '' ? 0 : toCents(i.cost),
     }));
@@ -355,6 +378,20 @@ async function purchases() {
   }));
   main.querySelectorAll('[data-drop]').forEach(b => b.onclick = guard(async () => {
     await api('PATCH', 'order-items/' + b.dataset.drop, { qty: Number(b.dataset.recv) }); purchases();
+  }));
+  main.querySelectorAll('[data-boxqty]').forEach(b => b.onclick = guard(async () => {
+    const n = prompt('How many rolls of filament were in this box? Enter 0 if you do not know yet.');
+    if (n !== null && n.trim() !== '' && Number(n) >= 0) { await api('PATCH', 'order-items/' + b.dataset.boxqty, { qty: Math.round(Number(n)) }); purchases(); }
+  }));
+  main.querySelectorAll('[data-boxother]').forEach(b => b.onclick = guard(async () => {
+    const v = prompt('How much of the box price paid for things that are not filament? This part is left out of the cost per roll.');
+    if (v !== null && v.trim() !== '' && Number(v) >= 0) { await api('PATCH', 'order-items/' + b.dataset.boxother, { other_cents: toCents(v) }); purchases(); }
+  }));
+  main.querySelectorAll('[data-boxclose]').forEach(b => b.onclick = guard(async () => {
+    await api('PATCH', 'order-items/' + b.dataset.boxclose, { closed: true }); purchases();
+  }));
+  main.querySelectorAll('[data-boxopen]').forEach(b => b.onclick = guard(async () => {
+    await api('PATCH', 'order-items/' + b.dataset.boxopen, { closed: false }); purchases();
   }));
   main.querySelectorAll('[data-place]').forEach(b => b.onclick = guard(async () => {
     const it = pending.find(i => i.id === Number(b.dataset.place));
