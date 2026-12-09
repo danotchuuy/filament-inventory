@@ -112,6 +112,15 @@ CREATE TABLE IF NOT EXISTS order_items(
 type Settings struct {
 	TareSpoolG  int `json:"tare_spool_g"`
 	TareRefillG int `json:"tare_refill_g"`
+	EmptyBelowG int `json:"empty_below_g"` // a weighed roll with this little left is taken to be used up
+	EmptySpools int `json:"empty_spools"`  // empty reusable spools on hand, for loading refills onto
+	DryDays     int `json:"dry_days"`      // how long a moisture-sensitive roll may sit open before it is flagged
+
+	// The printer whose AMS is watched over the local network.
+	PrinterHost    string `json:"printer_host"`
+	PrinterSerial  string `json:"printer_serial"`
+	PrinterCode    string `json:"printer_code,omitempty"` // accepted, never sent back
+	PrinterCodeSet bool   `json:"printer_code_set"`
 }
 
 type Loc struct {
@@ -165,6 +174,10 @@ type Spool struct {
 	OrderItemID   *int64  `json:"order_item_id"` // the purchase it came from
 	StateID       *int64  `json:"state_id"`      // the condition it was last weighed in
 	Unscanned     bool    `json:"unscanned"`     // placed from a purchase; its tag has not been read yet
+	InPrinter     bool    `json:"in_printer"`    // taken out to the printer; holds no rack slot
+	PrinterSlot   string  `json:"printer_slot"`  // where in the printer, when the printer says
+	DriedAt       *string `json:"dried_at"`
+	OpenedAt      *string `json:"opened_at"` // when it was first seen out of its wrapping
 
 	// Derived on read.
 	State      string `json:"state"`  // the state's name
@@ -175,6 +188,8 @@ type Spool struct {
 	Loc        *Loc   `json:"loc"`
 	Location   string `json:"location"`
 	ValueCents *int   `json:"value_cents"` // cost of the filament still on the roll
+	Empty      bool   `json:"empty"`       // weighed and next to nothing left
+	NeedsDry   bool   `json:"needs_dry"`   // moisture-sensitive and open longer than the limit
 }
 
 type Store struct {
@@ -212,6 +227,11 @@ func Open(path string) (*Store, error) {
 		{"order_items", "box_cost_cents INTEGER NOT NULL DEFAULT 0"},
 		{"order_items", "other_cents INTEGER NOT NULL DEFAULT 0"},
 		{"order_items", "closed INTEGER NOT NULL DEFAULT 0"},
+		{"spools", "in_printer INTEGER NOT NULL DEFAULT 0"},
+		{"spools", "printer_slot TEXT NOT NULL DEFAULT ''"},
+		{"spools", "dried_at TEXT"},
+		{"spools", "opened_at TEXT"},
+		{"weighings", "net_g INTEGER"},
 	} {
 		var n int
 		name, _, _ := strings.Cut(c[1], " ")
@@ -233,6 +253,13 @@ func Open(path string) (*Store, error) {
 				return nil, err
 			}
 		}
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS minimums(
+		detail TEXT NOT NULL COLLATE NOCASE, color_hex TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+		color_name TEXT NOT NULL DEFAULT '', variant_id TEXT NOT NULL DEFAULT '', min_g INTEGER NOT NULL,
+		PRIMARY KEY(detail, color_hex))`); err != nil {
+		db.Close()
+		return nil, err
 	}
 	s := &Store{db: db, dir: filepath.Dir(path)}
 	if err := s.seedStates(); err != nil {
@@ -284,7 +311,7 @@ func migrateRackKinds(db *sql.DB) error {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) Settings() (Settings, error) {
-	st := Settings{TareSpoolG: 250, TareRefillG: 35}
+	st := Settings{TareSpoolG: 250, TareRefillG: 35, EmptyBelowG: 15, DryDays: 30}
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
 		return st, err
@@ -301,25 +328,48 @@ func (s *Store) Settings() (Settings, error) {
 			st.TareSpoolG = n
 		case "tare_refill_g":
 			st.TareRefillG = n
+		case "empty_below_g":
+			st.EmptyBelowG = n
+		case "empty_spools":
+			st.EmptySpools = n
+		case "dry_days":
+			st.DryDays = n
+		case "printer_host":
+			st.PrinterHost = v
+		case "printer_serial":
+			st.PrinterSerial = v
+		case "printer_code":
+			st.PrinterCode = v
 		}
 	}
+	st.PrinterCodeSet = st.PrinterCode != ""
 	return st, rows.Err()
 }
 
 func (s *Store) SaveSettings(st Settings) error {
-	for k, v := range map[string]int{"tare_spool_g": st.TareSpoolG, "tare_refill_g": st.TareRefillG} {
+	for k, v := range map[string]string{"tare_spool_g": strconv.Itoa(st.TareSpoolG), "tare_refill_g": strconv.Itoa(st.TareRefillG),
+		"empty_below_g": strconv.Itoa(st.EmptyBelowG), "empty_spools": strconv.Itoa(st.EmptySpools), "dry_days": strconv.Itoa(st.DryDays),
+		"printer_host": st.PrinterHost, "printer_serial": st.PrinterSerial, "printer_code": st.PrinterCode} {
 		if _, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, strconv.Itoa(v)); err != nil {
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// addEmptySpools changes the count of empty reusable spools on hand.
+func (s *Store) addEmptySpools(n int) error {
+	_, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES('empty_spools', MAX(?, 0))
+		ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER) + ?, 0)`, n, n)
+	return err
+}
+
 const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p.material_id, p.variant_id,
   p.color_hex, p.color2_hex, p.color_name, p.nominal_g, p.diameter_mm, p.length_m, p.dry_temp_c, p.dry_hours,
   p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
   p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id, p.unscanned,
+  p.in_printer, p.printer_slot, p.dried_at, p.opened_at,
   s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos, st.id, st.name, st.tare_g, st.sealed
   FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id
   LEFT JOIN states st ON st.id = p.state_id `
@@ -339,12 +389,13 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 	for rows.Next() {
 		var p Spool
 		var tare, gross, slotID, rackID, row, pos, cost, item, stateID, stateTare sql.NullInt64
-		var weighed, rack, rackKind, side, stateName sql.NullString
+		var weighed, rack, rackKind, side, stateName, dried, opened sql.NullString
 		var sealed sql.NullBool
 		if err := rows.Scan(&p.ID, &p.TrayUID, &p.TagUID, &p.Material, &p.Detail, &p.MaterialID, &p.VariantID,
 			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
 			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
 			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item, &p.Unscanned,
+			&p.InPrinter, &p.PrinterSlot, &dried, &opened,
 			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos, &stateID, &stateName, &stateTare, &sealed); err != nil {
 			return nil, err
 		}
@@ -389,7 +440,20 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 		if slotID.Valid {
 			p.Loc = &Loc{slotID.Int64, rackID.Int64, rackKind.String, rack.String, side.String, int(row.Int64), int(pos.Int64)}
 			p.Location = p.Loc.String()
+		} else if p.InPrinter {
+			p.Location = "In the printer"
+			if p.PrinterSlot != "" {
+				p.Location += " / " + p.PrinterSlot
+			}
 		}
+		if dried.Valid {
+			p.DriedAt = &dried.String
+		}
+		if opened.Valid {
+			p.OpenedAt = &opened.String
+		}
+		p.Empty = !p.Sealed && p.GrossG != nil && *p.RemainingG <= st.EmptyBelowG
+		p.NeedsDry = needsDry(&p, st.DryDays)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -490,6 +554,18 @@ func (s *Store) RecordWeight(id int64, gross int, amend bool) error {
 		}
 	}
 	_, err := s.db.Exec(`INSERT INTO weighings(spool_id, gross_g, at) VALUES(?,?,?)`, id, gross, at)
+	return err
+}
+
+// stampNet notes on a spool's latest weighing how much filament that came
+// to. It is done once the roll's state is settled, since the empty weight
+// depends on it; the usage history is the difference between these.
+func (s *Store) stampNet(id int64) error {
+	sp, err := s.Spool(id)
+	if err != nil || sp.RemainingG == nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE weighings SET net_g = ? WHERE id = (SELECT MAX(id) FROM weighings WHERE spool_id = ?)`, *sp.RemainingG, id)
 	return err
 }
 

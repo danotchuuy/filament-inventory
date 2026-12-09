@@ -118,6 +118,17 @@ func (s *Store) setState(sp *Spool, st *State) error {
 	if st == nil {
 		return s.Exec(`UPDATE spools SET state_id = NULL, updated_at = ? WHERE id = ?`, now(), sp.ID)
 	}
+	if !st.Sealed && sp.OpenedAt == nil {
+		if err := s.Exec(`UPDATE spools SET opened_at = ? WHERE id = ?`, now(), sp.ID); err != nil {
+			return err
+		}
+	}
+	if sp.Form == "refill" && st.Form == "spool" {
+		// Loading a refill uses up one of the empty spools on hand.
+		if err := s.addEmptySpools(-1); err != nil {
+			return err
+		}
+	}
 	if st.Form != sp.Form && sp.Loc != nil && sp.Loc.RackKind != "any" {
 		return s.Exec(`UPDATE spools SET state_id = ?, form = ?, slot_id = NULL, updated_at = ? WHERE id = ?`, st.ID, st.Form, now(), sp.ID)
 	}

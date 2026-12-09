@@ -50,7 +50,8 @@ function stockSummary(rows, states) {
 }
 
 async function inventory() {
-  const [spools, states] = await Promise.all([api('GET', 'spools' + (invFilter.archived ? '?archived=1' : '')), api('GET', 'states')]);
+  const [spools, states, st] = await Promise.all([api('GET', 'spools' + (invFilter.archived ? '?archived=1' : '')), api('GET', 'states'), api('GET', 'settings')]);
+  const flags = s => (s.unscanned ? ' <span class="badge">not scanned</span>' : '') + (s.empty ? ' <span class="badge warn">empty</span>' : '') + (s.needs_dry ? ' <span class="badge warn" title="Open longer than the drying limit">needs drying</span>' : '');
   const q = invFilter.q.toLowerCase();
   const rows = spools.filter(s => (!invFilter.form || s.form === invFilter.form) &&
     (!q || `${s.detail} ${s.color_name} ${s.location} ${s.note}`.toLowerCase().includes(q)));
@@ -59,11 +60,11 @@ async function inventory() {
       <label>Search <input id="q" value="${esc(invFilter.q)}" placeholder="material, colour, rack"></label>
       <label>Type <select id="form"><option value="">All</option><option value="spool">Spools</option><option value="refill">Refills</option></select></label>
       <label>Show <select id="arch"><option value="">In stock</option><option value="1">Archived</option></select></label>
-      <span class="muted">${rows.length} of ${spools.length}${rows.some(s => s.value_cents != null) ? ` · ${money(rows.reduce((t, s) => t + (s.value_cents || 0), 0))} of filament left on the rolls with a known cost` : ''}</span>
+      <span class="muted">${rows.length} of ${spools.length}${rows.some(s => s.value_cents != null) ? ` · ${money(rows.reduce((t, s) => t + (s.value_cents || 0), 0))} of filament left on the rolls with a known cost` : ''} · ${st.empty_spools} empty spool${st.empty_spools === 1 ? '' : 's'} on hand</span>
     </div>
     ${rows.length ? `<table><thead><tr><th>Filament</th><th>Type</th><th class="num">Remaining</th><th>Location</th><th>Last weighed</th></tr></thead>
     <tbody>${rows.map(s => `<tr class="click" data-id="${s.id}">
-      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span>${s.unscanned ? ' <span class="badge">not scanned</span>' : ''}</td>
+      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span>${flags(s)}</td>
       <td class="num">${grams(s)}${s.percent == null ? '' : `<span class="bar"><i style="width:${s.percent}%"></i></span>`}</td>
       <td>${where(s)}</td><td class="muted">${esc(when(s.weighed_at))}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${spools.length ? 'Nothing matches.' : 'No spools yet. Scan one at the station, or try the simulator on the Station tab.'}</div>`}
@@ -94,7 +95,7 @@ async function spoolDialog(id) {
       <dt>Scale reading</dt><dd>${s.gross_g == null ? '—' : s.gross_g + ' g'}${s.sealed ? '' : `, less ${s.tare_g} g empty weight${s.tare_override_g == null ? '' : ' (set for this one)'}`}</dd>
       <dt>Cost</dt><dd>${s.cost_cents == null ? '<span class="muted">not known</span>' : `${esc(money(s.cost_cents))} new${s.value_cents == null ? '' : `, ${esc(money(s.value_cents))} of filament left`}`}</dd>
       <dt>Print temps</dt><dd>nozzle ${s.hotend_min_c}–${s.hotend_max_c} °C, bed ${s.bed_temp_c} °C</dd>
-      <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h</dd>
+      <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h${s.dried_at ? ` · last dried ${esc(new Date(s.dried_at).toLocaleDateString())}` : ''}${s.opened_at ? ` · opened ${esc(new Date(s.opened_at).toLocaleDateString())}` : ''}${s.needs_dry ? ' <span class="badge warn">needs drying</span>' : ''}</dd>
       <dt>Made</dt><dd>${esc(s.produced_at) || '—'}</dd>
       <dt>Tag</dt><dd class="muted">${esc(s.material_id)} ${esc(s.variant_id)} · #${esc(s.color_hex)} · ${esc(s.tray_uid.slice(0, 12))}…</dd>
     </dl>
@@ -119,6 +120,7 @@ async function spoolDialog(id) {
     <h3>Actions</h3>
     <div class="row">
       <button id="d-form">${s.form === 'refill' ? 'Loaded onto a spool' : 'This is a bare refill'}</button>
+      ${s.archived ? '' : `<button id="d-printer">${s.in_printer ? 'Back from the printer' : 'Take to the printer'}</button><button id="d-dried">Dried today</button>`}
       <button id="d-arch">${s.archived ? 'Restore' : 'Archive (used up)'}</button>
       <button class="danger" id="d-del">Delete</button>
       <button id="d-close" style="margin-left:auto">Close</button>
@@ -146,6 +148,11 @@ async function spoolDialog(id) {
     const r = await api('PATCH', 'spools/' + id, { form: s.form === 'refill' ? 'spool' : 'refill' });
     await done(r.location ? 'Now goes in ' + r.location : `No free ${r.form} slot`);
   });
+  if ($('#d-printer')) $('#d-printer').onclick = guard(async () => {
+    const r = await api('PATCH', 'spools/' + id, { in_printer: !s.in_printer });
+    await done(r.location ? 'Now: ' + r.location : `No free ${r.form} slot`);
+  });
+  if ($('#d-dried')) $('#d-dried').onclick = guard(async () => { await api('PATCH', 'spools/' + id, { dried: true }); await done('Marked as dried today'); });
   $('#d-arch').onclick = guard(async () => { await api('PATCH', 'spools/' + id, { archived: !s.archived }); await done(s.archived ? 'Restored' : 'Archived'); });
   $('#d-del').onclick = guard(async () => {
     if (!confirm(s.unscanned ? 'Remove this roll from the rack? It goes back to the waiting list on the Purchases page.' : 'Delete this spool and its weigh history? Scanning it again will register it as new.')) return;
@@ -505,7 +512,7 @@ async function station() {
       <label>Nominal (g) <input id="s-nom" type="number" value="1000" style="width:90px"></label>
       <label>Scale reading (g) <input id="s-gross" type="number" placeholder="none" style="width:110px"></label>
       <label>State <select id="s-state"><option value="">Let the server pick</option>${simStates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
-      <label>Station mode <select id="s-mode"><option value="">Normal</option><option value="receive">Receive shipment</option></select></label>
+      <label>Station mode <select id="s-mode"><option value="">Normal</option><option value="receive">Receive shipment</option><option value="checkout">Taking out</option></select></label>
       <button class="primary" id="s-go">Scan</button>
     </div></div>
     <div class="panel"><h2>Hardware station</h2>
@@ -528,7 +535,7 @@ async function station() {
 
 // ---------- settings ----------
 async function settings() {
-  const [st, states] = await Promise.all([api('GET', 'settings'), api('GET', 'states')]);
+  const [st, states, pr] = await Promise.all([api('GET', 'settings'), api('GET', 'states'), api('GET', 'printer')]);
   const formSel = v => `<select data-f="form"><option value="spool" ${v === 'spool' ? 'selected' : ''}>Spool</option><option value="refill" ${v === 'refill' ? 'selected' : ''}>Refill</option></select>`;
   const stateRow = t => `<tr data-state="${t.id || ''}">
       <td><input data-f="name" value="${esc(t.name)}" maxlength="40" style="width:240px" placeholder="New state"></td><td>${formSel(t.form)}</td>
@@ -546,7 +553,37 @@ async function settings() {
       <label>Empty spool (g) <input id="t-spool" type="number" min="0" value="${st.tare_spool_g}" style="width:110px"></label>
       <label>Empty refill core (g) <input id="t-refill" type="number" min="0" value="${st.tare_refill_g}" style="width:110px"></label>
       <button class="primary" id="t-save">Save</button>
-    </div></div>`;
+    </div></div>
+    <div class="panel"><h2>Empty rolls and drying</h2>
+    <div class="row">
+      <label title="A weighed roll with this little filament left is offered for archiving">Count as empty at or below (g) <input id="g-empty" type="number" min="0" value="${st.empty_below_g}" style="width:90px"></label>
+      <label title="Goes up when an empty spool is archived, down when a refill is loaded onto one">Empty spools on hand <input id="g-spools" type="number" min="0" value="${st.empty_spools}" style="width:90px"></label>
+      <label title="An open roll of PETG, TPU, nylon and the like is flagged this long after it was opened or last dried; 0 turns it off">Flag for drying after (days) <input id="g-dry" type="number" min="0" value="${st.dry_days}" style="width:90px"></label>
+      <button class="primary" id="g-save">Save</button>
+    </div></div>
+    <div class="panel"><h2>Printer link</h2>
+    <p class="muted">Watches what a Bambu Lab printer has loaded, over the local network, so a tagged roll is marked as in the printer when it is loaded and loses that mark when it is removed. The address is the printer's IP; the serial number and LAN access code are in the printer's network settings.</p>
+    <div class="row">
+      <label>Printer address <input id="p-host" value="${esc(st.printer_host)}" placeholder="192.168.1.50" style="width:150px"></label>
+      <label>Serial number <input id="p-serial" value="${esc(st.printer_serial)}" style="width:180px"></label>
+      <label>Access code <input id="p-code" type="password" placeholder="${st.printer_code_set ? 'saved; type to change' : ''}" style="width:160px" autocomplete="off"></label>
+      <button class="primary" id="p-link">Save</button>
+    </div>
+    <p>${!pr.configured ? '<span class="muted">Not set up.</span>' : pr.connected ? `Connected.${pr.last_report ? ' Last report ' + esc(when(pr.last_report)) + '.' : ' Waiting for the first report.'}` : `<b>Not connected.</b> ${esc(pr.error || 'Trying…')}`}
+      ${pr.last_report ? ' <a href="/api/printer/raw" target="_blank" rel="noopener">Raw report</a>' : ''}</p>
+    ${pr.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th></tr></thead><tbody>${pr.trays.map(t => `<tr><td>${esc(t.slot)}</td><td>${t.spool_id ? esc(t.name) : `<span class="muted">not in the inventory (${esc(t.tray_uid.slice(0, 12))}…)</span>`}</td></tr>`).join('')}</tbody></table>` : ''}</div>
+    <div class="panel"><h2>Backup</h2>
+    <p class="muted">A copy of the database is also saved once a day in the <code>backups</code> folder of the data volume; the last seven are kept. Uploaded invoice PDFs are not in the database: they are in the <code>invoices</code> folder beside it.</p>
+    <a class="button" href="/api/backup" download>Download the database</a></div>`;
+  $('#g-save').onclick = guard(async () => {
+    await api('PUT', 'settings', { empty_below_g: Number($('#g-empty').value), empty_spools: Number($('#g-spools').value), dry_days: Number($('#g-dry').value) });
+    toast('Saved');
+  });
+  $('#p-link').onclick = guard(async () => {
+    const body = { printer_host: $('#p-host').value, printer_serial: $('#p-serial').value };
+    if ($('#p-code').value) body.printer_code = $('#p-code').value;
+    await api('PUT', 'settings', body); toast('Saved. Connecting…'); setTimeout(() => location.hash === '#settings' && settings(), 4000);
+  });
   main.querySelectorAll('tr[data-state]').forEach(tr => {
     const id = tr.dataset.state, f = n => tr.querySelector(`[data-f="${n}"]`);
     tr.querySelector('[data-save]').onclick = guard(async () => {
@@ -565,7 +602,41 @@ async function settings() {
   });
 }
 
-const pages = { inventory, find, model, purchases, racks, station, settings };
+// ---------- what to order ----------
+async function reorder() {
+  const list = await api('GET', 'reorder');
+  const short = list.filter(r => r.short_g > 0);
+  const kg = g => (g / 1000).toFixed(2) + ' kg';
+  main.innerHTML = `<div class="panel"><h2>To order</h2>
+    ${short.length ? `<table><thead><tr><th>Filament</th><th>Tag code</th><th class="num">In stock</th><th class="num">On its way</th><th class="num">Minimum</th><th class="num">Short by</th><th class="num">Order</th></tr></thead>
+      <tbody>${short.map(r => `<tr><td>${sw(r)}${name(r)}</td><td class="muted">${esc(r.variant_id)}</td><td class="num">${kg(r.stock_g)}</td><td class="num">${r.incoming_rolls ? kg(r.incoming_g) : '–'}</td>
+        <td class="num">${kg(r.min_g)}</td><td class="num">${kg(r.short_g)}</td><td class="num"><b>${r.order_rolls} roll${r.order_rolls === 1 ? '' : 's'}</b></td></tr>`).join('')}</tbody></table>`
+      : `<div class="empty">${list.some(r => r.min_g) ? 'Nothing is below its minimum.' : 'No minimums set yet. Set one below for each filament you always want on hand.'}</div>`}</div>
+    <div class="panel"><h2>Minimums</h2>
+    <p class="muted">The amount of each filament to keep on hand, in grams. Unopened rolls count as full, and rolls waiting on the Purchases page count as on their way. Leave a minimum empty for filaments you do not restock.</p>
+    ${list.length ? `<table><thead><tr><th>Filament</th><th class="num">Rolls</th><th class="num">In stock</th><th class="num">On its way</th><th>Keep at least (g)</th></tr></thead>
+      <tbody>${list.map((r, n) => `<tr><td>${sw(r)}${name(r)}</td><td class="num">${r.rolls}</td><td class="num">${kg(r.stock_g)}</td><td class="num">${r.incoming_rolls ? kg(r.incoming_g) : '–'}</td>
+        <td><input data-min="${n}" type="number" min="0" step="100" value="${r.min_g || ''}" placeholder="none" style="width:110px"></td></tr>`).join('')}</tbody></table>`
+      : '<div class="empty">No filament in the inventory yet.</div>'}</div>`;
+  main.querySelectorAll('[data-min]').forEach(i => i.onchange = guard(async () => {
+    const r = list[i.dataset.min];
+    await api('PUT', 'minimums', { detail: r.detail, color_hex: r.color_hex, color_name: r.color_name, variant_id: r.variant_id, min_g: Math.max(Math.round(Number(i.value) || 0), 0) });
+    toast('Saved'); reorder();
+  }));
+}
+
+// ---------- usage ----------
+async function usage() {
+  const months = await api('GET', 'usage');
+  const label = m => new Date(m + '-15').toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
+  main.innerHTML = months.length ? months.map(m => `<div class="panel"><h2>${esc(label(m.month))} <span class="muted" style="font-weight:400">${m.grams} g used${m.cost_cents ? ' · ' + esc(money(m.cost_cents)) : ''}</span></h2>
+    <table><thead><tr><th>Filament</th><th class="num">Used</th><th class="num">Cost</th></tr></thead>
+    <tbody>${m.filaments.map(f => `<tr><td>${sw(f)}${name(f)}</td><td class="num">${f.grams} g</td><td class="num">${f.cost_cents ? esc(money(f.cost_cents)) : '<span class="muted">–</span>'}</td></tr>`).join('')}</tbody></table></div>`).join('')
+    + '<p class="muted">Usage is the drop in filament between one weighing of a roll and its next, counted in the month of the later one. Cost covers only rolls whose price is known.</p>'
+    : '<div class="panel empty">No usage recorded yet. It builds up as rolls come back from the printer and are weighed again.</div>';
+}
+
+const pages = { inventory, find, model, purchases, reorder, usage, racks, station, settings };
 async function route() {
   const page = pages[location.hash.slice(1)] ? location.hash.slice(1) : 'inventory';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + page));

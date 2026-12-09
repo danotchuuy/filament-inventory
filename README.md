@@ -48,6 +48,8 @@ Simulated scans take the same code path as real ones.
 - **Identity.** Both tags on a spool carry the same tray UID, which is the spool's key. Either side can be scanned.
 - **Remaining filament.** The tag does not record usage, so remaining = scale reading − empty weight. The empty weight depends on the state the roll is in, and the scale cannot tell states apart, so each roll has a **state**: new and wrapped, new and unwrapped, part-used in a bag, bare, and so on. Each state has its own empty weight and says whether the roll is a spool or a refill; an unopened state counts the roll as full and ignores the scale. Edit the states under **Settings** and weigh each one empty on your station: the starting values (250 g spool, 35 g refill core) are estimates.
 - **Receiving a shipment.** With nothing on the platform, turn the station's knob clockwise to switch to **Receiving shipment** (turn it back for normal use; it also switches itself off after 15 minutes without a scan). In this mode every roll new to the inventory goes in as wrapped and full. One that matches no waiting purchase is flagged on the display, and a roll already in the inventory is left alone.
+- **Taking a roll out.** Turn the knob one step left of normal for **Taking out**. A roll scanned in this mode is marked as in the printer and its rack slot is freed; scanning it again in normal mode puts it back on a rack. The same can be done with **Take to the printer** in a roll's detail view. Both modes fall back to normal after 15 minutes without a scan.
+- **Empty rolls.** A roll that weighs in with next to nothing left (15 g by default) is flagged as empty, and a press of the knob archives it. Archiving an empty spool adds one to the count of empty spools on hand, shown on the Inventory page; loading a refill onto a spool takes one off.
 - **Choosing the state.** In normal use the server works the state out on each scan. A roll that weighs at least 15 g less than last time has been on the printer, so it becomes the first part-used state. A roll new to the inventory is "wrapped" if it matches a waiting purchase; otherwise a spool is taken to be part-used. In every other case the roll keeps the state it was last in. The station shows the state under the location. Turn the knob to pick another and press to confirm; the same weighing is re-sent with the new state. It can also be changed in the roll's detail view.
 - **Placement.** A rack holds spools, refills, or both. A spool seen for the first time gets the first free slot in a rack that takes its kind, in the order racks were added; what a rack holds can be changed later on the Racks page. It keeps that slot while it is out being printed, so scanning it again sends it back to the same place. Archiving a used-up spool frees the slot.
 - **Scan without weight.** If the platform reads under 30 g the scan only looks the spool up. Hold a tag to the reader to ask "where does this go?".
@@ -62,6 +64,19 @@ A waiting roll that the reader cannot see through its wrapping (the metallised b
 
 Colour names are a rough guess from the tag's RGB value (the tag has no name). Edit them in the detail view.
 
+## Keeping stock
+
+- **To Order.** Set how much of each filament to keep on hand. The page lists every filament below its minimum and how many 1 kg rolls would cover the gap, after counting rolls already waiting on the Purchases page.
+- **Usage.** Each month's use by filament, in grams and cost: the drop between one weighing of a roll and its next. It starts from the first weighing made with version 0.9.
+- **Drying.** A roll's detail view shows the drying temperature and time from its tag and has a **Dried today** button. An open roll of a moisture-sensitive material (PETG, TPU, nylon, PC, ABS, ASA, PVA) is flagged as needing drying 30 days after it was opened or last dried; the limit is in Settings.
+- **Backup.** Settings has a button to download the database. A copy is also written once a day to `backups/` in the data volume, and the last seven are kept. Invoice PDFs are in `invoices/` beside it.
+
+### Printer link
+
+Under **Settings → Printer link**, enter the printer's IP address, serial number and LAN access code. The server then listens to the printer's own status feed on the local network (MQTT over TLS on port 8883, read only) and, when a tagged roll appears in an AMS slot, marks it as in the printer with the slot it is in; when it disappears, the mark is removed and the roll has no location until it is next scanned. It acts only on changes, because a printer keeps showing a slot's last roll after it is pulled out, so a roll scanned back at the station stays on its rack.
+
+This follows the layout Bambu Lab printers have used so far. It has not been tried against a real printer, and newer models may report their AMS differently; if the slots on the Settings page look wrong, the **Raw report** link there shows what the printer sent. Rolls without a Bambu tag are not seen.
+
 ## Build the station
 
 > The firmware has not been compiled or run on hardware yet. Expect to fix small things on first build.
@@ -74,7 +89,8 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
 | PN532 NFC module | Set its mode switches to I2C |
 | HX711 amplifier + 5 kg bar load cell | 1 g resolution is plenty |
 | 2" ST7789 SPI display, 240×320 | |
-| EC11 rotary encoder with push switch, and a knob | Picks the roll state; also zeroes and calibrates the scale |
+| EC11 rotary encoder with push switch, and a knob | Picks the mode and the roll state; also zeroes and calibrates the scale |
+| Passive piezo buzzer (optional) | Beeps on a read, a result and an error |
 
 ### Wiring
 
@@ -88,6 +104,7 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
 | Display SCL (clock) / SDA (data) | 12 / 11 |
 | Display CS / DC / RST / BL | 10 / 13 / 14 / 21 |
 | Rotary encoder CLK / DT / SW (common pins to GND) | 16 / 17 / 15 |
+| Piezo buzzer + (other leg to GND) | 18 |
 
 The encoder is wired as a bare 5-pin EC11: the three pins on one side are A, C (common) and B, and the two on the other side are the push switch. C and one switch pin go to GND; no resistors are needed because the firmware enables the ESP32's pull-ups. If turning the knob moves the list the wrong way, swap A and B. If yours is instead a 5-pin breakout board labelled CLK, DT, SW, + and GND, wire CLK to 16, DT to 17, SW to 15, + to 3V3 and GND to GND.
 
@@ -121,7 +138,7 @@ Needs [PlatformIO](https://platformio.org/install/cli).
 
 ### Calibrate the scale
 
-With nothing on the platform, hold the knob in for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. A short press zeroes the scale.
+With nothing on the platform, hold the knob in for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. Between rolls the station also re-zeroes itself: with nothing on the platform, a steady reading within 25 g of zero for 20 seconds is taken to be drift and zeroed out, so do not leave small objects on it. A short press zeroes the scale.
 
 ## Station API
 
@@ -132,7 +149,7 @@ Authorization: Bearer <STATION_TOKEN>        (only if the server has one)
 {"blocks": "<hex of tag blocks 0-19>", "weight_g": 1249.5}
 ```
 
-`weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; `"mode": "receive"` says the station is receiving a shipment; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
+`weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; `"mode"` is `"receive"` while the station is receiving a shipment and `"checkout"` while rolls are being taken out; `"archive": true` retires the roll if it is empty; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
 
 ## Tests
 

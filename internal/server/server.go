@@ -33,10 +33,14 @@ type Server struct {
 
 	mu   sync.Mutex // serialises scans so two stations cannot claim one slot
 	last *ScanResult
+
+	printer *printerLink
 }
 
 func New(store *Store, stationToken, version string) *Server {
-	return &Server{store: store, token: stationToken, version: version, mw: makerworld.NewClient()}
+	s := &Server{store: store, token: stationToken, version: version, mw: makerworld.NewClient()}
+	s.printer = &printerLink{srv: s, status: PrinterStatus{Trays: []PrinterTray{}}}
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -76,6 +80,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/states", s.handleAddState)
 	mux.HandleFunc("PUT /api/states/{id}", s.handlePutState)
 	mux.HandleFunc("DELETE /api/states/{id}", s.handleDeleteState)
+	mux.HandleFunc("GET /api/reorder", s.handleReorder)
+	mux.HandleFunc("PUT /api/minimums", s.handlePutMinimum)
+	mux.HandleFunc("GET /api/usage", s.handleUsage)
+	mux.HandleFunc("GET /api/backup", s.handleBackup)
+	mux.HandleFunc("GET /api/printer", s.handlePrinter)
+	mux.HandleFunc("GET /api/printer/raw", s.handlePrinterRaw)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
@@ -128,6 +138,10 @@ type ScanResult struct {
 	Message  string  `json:"message"`
 	At       string  `json:"at"`
 	States   []State `json:"states"` // what the station offers on its knob
+
+	Empty       bool `json:"empty"`        // next to nothing left: the station offers to archive it
+	Archived    bool `json:"archived"`     // it was archived by this scan
+	EmptySpools int  `json:"empty_spools"` // empty reusable spools now on hand
 }
 
 // guessForm decides whether a first-seen roll is a bare refill. A full
@@ -149,6 +163,13 @@ type scanOpts struct {
 	StateID *int64 // the state chosen on the station; nil lets the server pick
 	Amend   bool   // a re-send of the previous scan with a different state
 	Receive bool   // the station is in "receive shipment" mode: rolls are arriving, not coming back from the printer
+
+	Checkout bool // the station is in "taking out" mode: the roll is leaving for the printer
+	Archive  bool // the knob was pressed on an empty roll: retire it
+}
+
+func optsFor(stateID *int64, amend bool, mode string, archive bool) scanOpts {
+	return scanOpts{StateID: stateID, Amend: amend, Receive: mode == "receive", Checkout: mode == "checkout", Archive: archive}
 }
 
 // A roll that weighs at least this much less than last time has been printed from.
@@ -255,16 +276,45 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 			return nil, err
 		}
 	}
-	if sp.Loc == nil {
-		if _, err := s.store.AssignSlot(id, sp.Form); err != nil {
-			return nil, err
-		}
-		if sp, err = s.store.Spool(id); err != nil {
+	if gross != nil {
+		if err := s.store.stampNet(id); err != nil {
 			return nil, err
 		}
 	}
-	res := &ScanResult{Spool: sp, New: created, Weighed: gross != nil, Location: sp.Location, At: now(), States: states}
+	// Where it goes: out to the printer, into the bin, or onto a rack.
+	archived := false
 	switch {
+	case opt.Archive && sp.Empty:
+		err, archived = s.store.archive(sp), true
+	case opt.Checkout:
+		err = s.store.checkOut(id, "")
+	default:
+		if sp.InPrinter {
+			err = s.store.checkIn(id)
+		}
+		if sp.Loc == nil && err == nil {
+			_, err = s.store.AssignSlot(id, sp.Form)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if sp, err = s.store.Spool(id); err != nil {
+		return nil, err
+	}
+	settings, err := s.store.Settings()
+	if err != nil {
+		return nil, err
+	}
+	res := &ScanResult{Spool: sp, New: created, Weighed: gross != nil, Location: sp.Location, At: now(), States: states,
+		Empty: sp.Empty && !archived, Archived: archived, EmptySpools: settings.EmptySpools}
+	switch {
+	case archived:
+		res.Message = fmt.Sprintf("Archived. Empty spools on hand: %d", settings.EmptySpools)
+	case res.Empty:
+		res.Message = "Looks empty. Press the knob to archive it."
+	case opt.Checkout:
+		res.Message = "Checked out to the printer"
 	case sp.Loc == nil:
 		res.Message = "No free " + sp.Form + " slot. Add a rack on the web page."
 	case opt.Receive && !isNew:
@@ -312,7 +362,8 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 		WeightG *float64 `json:"weight_g"` // gross scale reading; omit when not weighed
 		StateID *int64   `json:"state_id"` // chosen on the station's knob; omit to let the server pick
 		Amend   bool     `json:"amend"`    // same placement re-sent with another state
-		Mode    string   `json:"mode"`     // "receive" while the station is receiving a shipment
+		Mode    string   `json:"mode"`     // "receive" while the station is receiving a shipment, "checkout" while rolls are being taken out
+		Archive bool     `json:"archive"`  // retire the roll if it is empty
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -327,7 +378,7 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 		g := int(*req.WeightG + 0.5)
 		gross = &g
 	}
-	res, err := s.scan(dump, gross, scanOpts{req.StateID, req.Amend, req.Mode == "receive"})
+	res, err := s.scan(dump, gross, optsFor(req.StateID, req.Amend, req.Mode, req.Archive))
 	s.writeScan(w, res, err)
 }
 
@@ -350,6 +401,7 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 		StateID   *int64 `json:"state_id"`
 		Amend     bool   `json:"amend"`
 		Mode      string `json:"mode"`
+		Archive   bool   `json:"archive"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -383,7 +435,7 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	res, err := s.scan(dump, req.GrossG, scanOpts{req.StateID, req.Amend, req.Mode == "receive"})
+	res, err := s.scan(dump, req.GrossG, optsFor(req.StateID, req.Amend, req.Mode, req.Archive))
 	s.writeScan(w, res, err)
 }
 
@@ -448,6 +500,8 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 		CostCents     json.RawMessage `json:"cost_cents"`      // number, or null to clear
 		OrderItemID   json.RawMessage `json:"order_item_id"`   // a pending purchase item, or null to unlink
 		StateID       json.RawMessage `json:"state_id"`        // a state, or null for none
+		Dried         *bool           `json:"dried"`           // true: dried just now; false: forget
+		InPrinter     *bool           `json:"in_printer"`      // taken out to the printer, or brought back
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -508,6 +562,9 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 		// A refill loaded onto a spool (or the reverse) belongs in the other
 		// kind of rack, so give up the old slot and take a new one. In a
 		// rack that takes both it stays where it is.
+		if old.Form == "refill" {
+			errs = append(errs, s.store.addEmptySpools(-1)) // it went onto one of the empty spools
+		}
 		if old.Loc != nil && old.Loc.RackKind == "any" {
 			do(`UPDATE spools SET form=?, updated_at=? WHERE id=?`, *req.Form)
 		} else {
@@ -556,9 +613,32 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if req.GrossG != nil {
+		errs = append(errs, s.store.stampNet(id))
+	}
+	if req.Dried != nil {
+		if *req.Dried {
+			do(`UPDATE spools SET dried_at=?, updated_at=? WHERE id=?`, now())
+		} else {
+			do(`UPDATE spools SET dried_at=NULL, updated_at=? WHERE id=?`)
+		}
+	}
+	if req.InPrinter != nil {
+		if *req.InPrinter {
+			errs = append(errs, s.store.checkOut(id, ""))
+		} else {
+			errs = append(errs, s.store.checkIn(id))
+			if cur, err := s.store.Spool(id); err == nil && cur.Loc == nil && !cur.Archived {
+				_, err := s.store.AssignSlot(id, cur.Form)
+				errs = append(errs, err)
+			}
+		}
+	}
 	if req.Archived != nil {
 		if *req.Archived {
-			do(`UPDATE spools SET archived=1, slot_id=NULL, updated_at=? WHERE id=?`)
+			if cur, err := s.store.Spool(id); err == nil {
+				errs = append(errs, s.store.archive(cur))
+			}
 		} else {
 			do(`UPDATE spools SET archived=0, updated_at=? WHERE id=?`)
 		}
@@ -591,6 +671,10 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.store.checkIn(id); err != nil { // wherever it goes, it is no longer in the printer
+		failErr(w, err)
+		return
+	}
 	if req.Auto {
 		if err := s.store.SetSlot(id, nil); err != nil {
 			failErr(w, err)
@@ -813,21 +897,43 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
+	st.PrinterCode = "" // the page only needs to know one is set
 	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	var st Settings
+	// Start from what is saved, so a page that sends some of the settings
+	// leaves the rest alone.
+	st, err := s.store.Settings()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	code := st.PrinterCode
+	st.PrinterCode = ""
 	if !readJSON(w, r, &st) {
 		return
 	}
-	if st.TareSpoolG < 0 || st.TareSpoolG > 5000 || st.TareRefillG < 0 || st.TareRefillG > 5000 {
+	if st.PrinterCode == "" {
+		st.PrinterCode = code // not sent: keep the one on file
+	}
+	st.PrinterHost, st.PrinterSerial, st.PrinterCode = strings.TrimSpace(st.PrinterHost), strings.TrimSpace(st.PrinterSerial), strings.TrimSpace(st.PrinterCode)
+	switch {
+	case st.TareSpoolG < 0 || st.TareSpoolG > 5000 || st.TareRefillG < 0 || st.TareRefillG > 5000:
 		fail(w, http.StatusBadRequest, "tare weights must be 0-5000 g")
+		return
+	case st.EmptyBelowG < 0 || st.EmptyBelowG > 500 || st.EmptySpools < 0 || st.EmptySpools > 10000 || st.DryDays < 0 || st.DryDays > 3650:
+		fail(w, http.StatusBadRequest, "the empty limit must be 0-500 g and the drying limit 0-3650 days")
+		return
+	case strings.ContainsAny(st.PrinterHost+st.PrinterSerial, " /#+"):
+		fail(w, http.StatusBadRequest, "the printer address and serial number must not contain spaces or / # +")
 		return
 	}
 	if err := s.store.SaveSettings(st); err != nil {
 		failErr(w, err)
 		return
 	}
+	s.printer.restart(st)
+	st.PrinterCode, st.PrinterCodeSet = "", st.PrinterCode != ""
 	writeJSON(w, http.StatusOK, st)
 }

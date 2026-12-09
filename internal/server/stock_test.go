@@ -1,0 +1,263 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// scanMode scans a PLA Basic roll with the station in the given mode.
+func (c client) scanMode(uid string, gross int, extra map[string]any) ScanResult {
+	c.t.Helper()
+	var res ScanResult
+	body := map[string]any{"tray_uid": uid, "detail": "PLA Basic", "color_hex": "00ae42", "nominal_g": 1000, "gross_g": gross}
+	for k, v := range extra {
+		body[k] = v
+	}
+	if code := c.do("POST", "/api/sim/scan", body, &res); code != 200 {
+		c.t.Fatalf("scan: status %d", code)
+	}
+	return res
+}
+
+func TestCheckout(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "spool", "rows": 1, "slots_per_row": 3}, nil)
+	a := c.sim(uidA, 1250)
+	if a.Location != "Rack 1 / Row 1 / Slot 1" {
+		t.Fatalf("first scan: %q", a.Location)
+	}
+	// Taking it out frees its slot and says where it has gone.
+	out := c.scanMode(uidA, 1250, map[string]any{"mode": "checkout"})
+	if out.Location != "In the printer" || !out.Spool.InPrinter || out.Spool.Loc != nil || out.Message != "Checked out to the printer" {
+		t.Errorf("checkout: %q %+v %q", out.Location, out.Spool.Loc, out.Message)
+	}
+	if b := c.sim(uidB, 1250); b.Location != "Rack 1 / Row 1 / Slot 1" {
+		t.Errorf("freed slot was not reused: %q", b.Location)
+	}
+	// Back from the printer, lighter: part-used, and onto a rack again.
+	back := c.sim(uidA, 900)
+	if back.Location != "Rack 1 / Row 1 / Slot 2" || back.Spool.InPrinter || *back.Spool.RemainingG != 650 {
+		t.Errorf("return: %q in_printer=%v", back.Location, back.Spool.InPrinter)
+	}
+	// The same from the web page.
+	var sp Spool
+	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"in_printer": true}, &sp)
+	if sp.Location != "In the printer" || sp.Loc != nil {
+		t.Errorf("web checkout: %q", sp.Location)
+	}
+	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"in_printer": false}, &sp)
+	if sp.Loc == nil || sp.InPrinter {
+		t.Errorf("web return: %+v", sp.Loc)
+	}
+}
+
+func TestEmptyRoll(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "any", "rows": 1, "slots_per_row": 3}, nil)
+	c.sim(uidA, 1250)
+	// 250 g of spool and 6 g of filament: offered for archiving, not archived.
+	e := c.sim(uidA, 256)
+	if !e.Empty || e.Archived || e.Message != "Looks empty. Press the knob to archive it." || e.Location == "" {
+		t.Fatalf("empty roll: %+v %q", e.Empty, e.Message)
+	}
+	// The knob press re-sends the scan asking for it to be archived.
+	ar := c.scanMode(uidA, 256, map[string]any{"amend": true, "archive": true})
+	if !ar.Archived || ar.Empty || ar.EmptySpools != 1 || !ar.Spool.Archived || ar.Location != "" {
+		t.Errorf("archive: %+v spools=%d loc=%q", ar.Archived, ar.EmptySpools, ar.Location)
+	}
+	// Asking to archive a roll that is not empty does nothing.
+	if full := c.scanMode(uidB, 1250, map[string]any{"archive": true}); full.Archived || full.Spool.Archived {
+		t.Errorf("a full roll was archived")
+	}
+	// Loading a refill onto a spool uses the empty one up.
+	var sp Spool
+	r := c.sim("000000000000000000000000000000c3", 1035)
+	if r.Spool.Form != "refill" {
+		t.Fatalf("expected a refill, got %s", r.Spool.Form)
+	}
+	c.do("PATCH", "/api/spools/"+itoa(r.Spool.ID), map[string]any{"form": "spool"}, &sp)
+	var st Settings
+	c.do("GET", "/api/settings", nil, &st)
+	if st.EmptySpools != 0 {
+		t.Errorf("empty spools after loading a refill: %d", st.EmptySpools)
+	}
+}
+
+func TestReorderAndUsage(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "spool", "rows": 1, "slots_per_row": 3}, nil)
+	a := c.scanMode(uidA, 1250, map[string]any{"variant_id": "A00-G1"})
+	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"cost_cents": 2000}, nil)
+	var list []Reorder
+	c.do("PUT", "/api/minimums", map[string]any{"detail": "PLA Basic", "color_hex": a.Spool.ColorHex, "color_name": a.Spool.ColorName,
+		"variant_id": "A00-G1", "min_g": 2500}, &list)
+	if len(list) != 1 || list[0].StockG != 1000 || list[0].ShortG != 1500 || list[0].OrderRolls != 2 {
+		t.Fatalf("reorder: %+v", list)
+	}
+	// A roll already on order counts towards the minimum.
+	c.do("POST", "/api/orders", map[string]any{"order_no": "US1", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PLA Basic", "name": "Green", "code": "A00-G1", "qty": 1, "unit_cost_cents": 1999},
+	}}, nil)
+	c.do("GET", "/api/reorder", nil, &list)
+	if list[0].IncomingRolls != 1 || list[0].ShortG != 500 || list[0].OrderRolls != 1 {
+		t.Errorf("with one incoming: %+v", list[0])
+	}
+	// Used 200 g: a fifth of a 20.00 roll.
+	c.scanMode(uidA, 1050, map[string]any{"variant_id": "A00-G1"})
+	var months []UsageMonth
+	c.do("GET", "/api/usage", nil, &months)
+	if len(months) != 1 || months[0].Month != time.Now().UTC().Format("2006-01") || months[0].Grams != 200 || months[0].CostCents != 400 ||
+		len(months[0].Filaments) != 1 || months[0].Filaments[0].Detail != "PLA Basic" {
+		t.Errorf("usage: %+v", months)
+	}
+	// The minimum survives the stock running out, and 0 removes it.
+	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"archived": true}, nil)
+	c.do("GET", "/api/reorder", nil, &list)
+	if len(list) != 1 || list[0].StockG != 0 || list[0].MinG != 2500 {
+		t.Errorf("after stock ran out: %+v", list)
+	}
+	c.do("PUT", "/api/minimums", map[string]any{"detail": "PLA Basic", "color_hex": a.Spool.ColorHex, "min_g": 0}, &list)
+	if len(list) != 0 {
+		t.Errorf("after removing the minimum: %+v", list)
+	}
+}
+
+func TestDrying(t *testing.T) {
+	ago := func(days int) *string {
+		s := time.Now().Add(-time.Duration(days) * 24 * time.Hour).UTC().Format(time.RFC3339)
+		return &s
+	}
+	for _, tc := range []struct {
+		name string
+		sp   Spool
+		want bool
+	}{
+		{"PETG open 40 days", Spool{Material: "PETG", Detail: "PETG HF", OpenedAt: ago(40)}, true},
+		{"PETG dried last week", Spool{Material: "PETG", OpenedAt: ago(40), DriedAt: ago(7)}, false},
+		{"PLA open 40 days", Spool{Material: "PLA", Detail: "PLA Basic", OpenedAt: ago(40)}, false},
+		{"PLA-CF is still PLA", Spool{Material: "PLA", Detail: "PLA-CF", OpenedAt: ago(40)}, false},
+		{"PA6-CF", Spool{Material: "PA6-CF", OpenedAt: ago(40)}, true},
+		{"sealed TPU", Spool{Material: "TPU", Sealed: true, OpenedAt: ago(40)}, false},
+		{"TPU never seen open", Spool{Material: "TPU"}, false},
+	} {
+		if got := needsDry(&tc.sp, 30); got != tc.want {
+			t.Errorf("%s: needsDry = %v", tc.name, got)
+		}
+	}
+	c := newClient(t)
+	a := c.sim(uidA, 1250)
+	if a.Spool.OpenedAt == nil {
+		t.Errorf("an unwrapped roll has no opened date")
+	}
+	var sp Spool
+	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"dried": true}, &sp)
+	if sp.DriedAt == nil {
+		t.Errorf("dried date not set")
+	}
+}
+
+func TestBackup(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.DailyBackup(); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "backups", "filament-*.db"))
+	if len(files) != 1 {
+		t.Fatalf("backups: %v", files)
+	}
+	b, _ := os.ReadFile(files[0])
+	if !strings.HasPrefix(string(b), "SQLite format 3") {
+		t.Errorf("backup is not a database")
+	}
+	// The copy opens and has the tables.
+	copyDB, err := Open(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := copyDB.States(); err != nil || len(st) != 6 {
+		t.Errorf("states in the copy: %v %d", err, len(st))
+	}
+	copyDB.Close()
+	// The download is the same thing.
+	rec := httptest.NewRecorder()
+	New(store, "", "test").Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/backup", nil))
+	if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "SQLite format 3") {
+		t.Errorf("download: status %d", rec.Code)
+	}
+}
+
+func TestPrinterTrays(t *testing.T) {
+	// A full report, then one where slot 2 has been emptied and only
+	// changed slots are listed.
+	read := func(js string, into map[string]string) {
+		var v any
+		if err := json.Unmarshal([]byte(js), &v); err != nil {
+			t.Fatal(err)
+		}
+		readTrays(v, into)
+	}
+	slots := map[string]string{}
+	read(`{"print":{"ams":{"ams":[{"id":"0","tray":[
+		{"id":"0","tray_uuid":"000000000000000000000000000000A1","tray_type":"PLA"},
+		{"id":"1","tray_uuid":"00000000000000000000000000000000","tray_type":"PETG"},
+		{"id":"8","tray_uuid":"000000000000000000000000000000B2"}]}]},
+		"vt_tray":{"id":"254","tray_uuid":"00000000000000000000000000000000"}}}`, slots)
+	if slots["0/0"] != "000000000000000000000000000000A1" || slots["0/8"] != "000000000000000000000000000000B2" || !blankUID(slots["0/1"]) || len(slots) != 4 {
+		t.Fatalf("slots: %v", slots)
+	}
+	read(`{"print":{"ams":{"ams":[{"id":"0","tray":[{"id":"0"},{"id":"1","remain":40}]}]}}}`, slots)
+	if slots["0/0"] != "" || len(slots) != 4 {
+		t.Errorf("after an emptied slot: %v", slots)
+	}
+	if slotName("0", "8") != "AMS 1 / Slot 9" || slotName("128", "0") != "AMS HT 1" || slotName("ext", "254") != "External spool" {
+		t.Errorf("slot names: %q %q", slotName("0", "8"), slotName("128", "0"))
+	}
+
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := New(store, "", "test")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	c := client{t, ts.URL}
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "spool", "rows": 1, "slots_per_row": 3}, nil)
+	a := c.sim(uidA, 1250)
+	loc := func() string {
+		sp, _ := store.Spool(a.Spool.ID)
+		return sp.Location
+	}
+	// Loaded into the printer: checked out, with the slot it is in.
+	loaded := map[string]string{strings.ToUpper(uidA): "AMS 1 / Slot 1"}
+	trays, err := srv.applyTrays(loaded)
+	if err != nil || len(trays) != 1 || trays[0].SpoolID != a.Spool.ID || loc() != "In the printer / AMS 1 / Slot 1" {
+		t.Fatalf("loaded: %v %+v %q", err, trays, loc())
+	}
+	// Scanned back at the station while the printer still lists it: the
+	// rack wins, and the unchanged report does not take it out again.
+	c.sim(uidA, 1100)
+	srv.applyTrays(loaded)
+	if loc() != "Rack 1 / Row 1 / Slot 1" {
+		t.Errorf("after return with a stale report: %q", loc())
+	}
+	// Loaded again in another slot, then removed.
+	srv.applyTrays(map[string]string{strings.ToUpper(uidA): "AMS 1 / Slot 4"})
+	if loc() != "In the printer / AMS 1 / Slot 4" {
+		t.Errorf("reloaded: %q", loc())
+	}
+	srv.applyTrays(map[string]string{})
+	if loc() != "" {
+		t.Errorf("removed from the printer: %q", loc())
+	}
+}

@@ -32,9 +32,11 @@ func main() {
 	}
 	defer store.Close()
 
+	app := server.New(store, os.Getenv("STATION_TOKEN"), version)
+	app.Background() // daily backup, printer link
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           server.New(store, os.Getenv("STATION_TOKEN"), version).Handler(),
+		Handler:           app.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Printf("filament-inventory %s listening on %s, database %s", version, addr, dbPath)

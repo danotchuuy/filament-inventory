@@ -56,3 +56,6 @@ dt { color: var(--muted); } dd { margin: 0; }
   color: var(--bg); padding: 8px 16px; border-radius: 6px; display: none; }
 footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 20px 20px; }
 code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+.badge.warn { color: var(--warn); border-color: var(--warn); }
+a.button { display: inline-block; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: 7px 10px; text-decoration: none; }
