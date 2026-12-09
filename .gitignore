@@ -1,0 +1,4 @@
+/data/
+/filament-inventory
+firmware/.pio/
+firmware/include/config.h

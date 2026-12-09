@@ -1,0 +1,36 @@
+// Copy this file to config.h and fill it in. config.h is git-ignored.
+#pragma once
+
+#define WIFI_SSID "your-wifi"
+#define WIFI_PASSWORD "your-password"
+
+// Where the inventory server runs. Plain http on your LAN.
+#define SERVER_URL "http://192.168.1.10:8080"
+// Must match the server's STATION_TOKEN. Leave empty if the server has none.
+#define STATION_TOKEN ""
+
+// The known weight you will use for calibration (hold the button 2 s).
+#define CAL_WEIGHT_G 1000.0f
+// Below this the platform counts as empty and the scan is sent without a
+// weight, which just looks the spool up.
+#define MIN_WEIGHT_G 30.0f
+
+// ---- Pins (ESP32-S3-DevKitC-1) ----
+#define PIN_I2C_SDA 8 // PN532 SDA
+#define PIN_I2C_SCL 9 // PN532 SCL
+#define PIN_PN532_IRQ 6
+#define PIN_PN532_RST 7
+
+#define PIN_HX711_DOUT 4
+#define PIN_HX711_SCK 5
+
+#define PIN_TFT_SCK 12
+#define PIN_TFT_MOSI 11
+#define PIN_TFT_CS 10
+#define PIN_TFT_DC 13
+#define PIN_TFT_RST 14
+#define PIN_TFT_BL 21
+
+// Push button to GND: short press zeroes the scale, 2 s hold calibrates it.
+// Use 0 instead to try it with the dev board's own BOOT button.
+#define PIN_BUTTON 15

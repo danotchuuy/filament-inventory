@@ -1,0 +1,416 @@
+package server
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/danotchuuy/filament-inventory/internal/bambu"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS racks(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK(kind IN ('spool','refill')),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS slots(
+  id INTEGER PRIMARY KEY,
+  rack_id INTEGER NOT NULL REFERENCES racks(id) ON DELETE CASCADE,
+  side_idx INTEGER NOT NULL,
+  side TEXT NOT NULL,
+  row_no INTEGER NOT NULL,
+  pos INTEGER NOT NULL,
+  UNIQUE(rack_id, side_idx, row_no, pos)
+);
+CREATE TABLE IF NOT EXISTS spools(
+  id INTEGER PRIMARY KEY,
+  tray_uid TEXT NOT NULL UNIQUE,
+  tag_uid TEXT NOT NULL DEFAULT '',
+  material TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  material_id TEXT NOT NULL DEFAULT '',
+  variant_id TEXT NOT NULL DEFAULT '',
+  color_hex TEXT NOT NULL DEFAULT '',
+  color2_hex TEXT NOT NULL DEFAULT '',
+  color_name TEXT NOT NULL DEFAULT '',
+  nominal_g INTEGER NOT NULL DEFAULT 0,
+  diameter_mm REAL NOT NULL DEFAULT 0,
+  length_m INTEGER NOT NULL DEFAULT 0,
+  dry_temp_c INTEGER NOT NULL DEFAULT 0,
+  dry_hours INTEGER NOT NULL DEFAULT 0,
+  bed_temp_c INTEGER NOT NULL DEFAULT 0,
+  hotend_min_c INTEGER NOT NULL DEFAULT 0,
+  hotend_max_c INTEGER NOT NULL DEFAULT 0,
+  produced_at TEXT NOT NULL DEFAULT '',
+  form TEXT NOT NULL DEFAULT 'spool' CHECK(form IN ('spool','refill')),
+  tare_override_g INTEGER,
+  gross_g INTEGER,
+  weighed_at TEXT,
+  note TEXT NOT NULL DEFAULT '',
+  archived INTEGER NOT NULL DEFAULT 0,
+  slot_id INTEGER UNIQUE REFERENCES slots(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS weighings(
+  id INTEGER PRIMARY KEY,
+  spool_id INTEGER NOT NULL REFERENCES spools(id) ON DELETE CASCADE,
+  gross_g INTEGER NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+`
+
+// Settings are the empty-carrier weights subtracted from a scale reading.
+type Settings struct {
+	TareSpoolG  int `json:"tare_spool_g"`
+	TareRefillG int `json:"tare_refill_g"`
+}
+
+type Loc struct {
+	SlotID int64  `json:"slot_id"`
+	RackID int64  `json:"rack_id"`
+	Rack   string `json:"rack"`
+	Side   string `json:"side"`
+	Row    int    `json:"row"`
+	Slot   int    `json:"slot"`
+}
+
+func (l Loc) String() string {
+	parts := []string{l.Rack}
+	if l.Side != "" {
+		parts = append(parts, "Side "+l.Side)
+	}
+	parts = append(parts, fmt.Sprintf("Row %d", l.Row), fmt.Sprintf("Slot %d", l.Slot))
+	return strings.Join(parts, " / ")
+}
+
+type Spool struct {
+	ID            int64   `json:"id"`
+	TrayUID       string  `json:"tray_uid"`
+	TagUID        string  `json:"tag_uid"`
+	Material      string  `json:"material"`
+	Detail        string  `json:"detail"`
+	MaterialID    string  `json:"material_id"`
+	VariantID     string  `json:"variant_id"`
+	ColorHex      string  `json:"color_hex"`
+	Color2Hex     string  `json:"color2_hex"`
+	ColorName     string  `json:"color_name"`
+	NominalG      int     `json:"nominal_g"`
+	DiameterMM    float64 `json:"diameter_mm"`
+	LengthM       int     `json:"length_m"`
+	DryTempC      int     `json:"dry_temp_c"`
+	DryHours      int     `json:"dry_hours"`
+	BedTempC      int     `json:"bed_temp_c"`
+	HotendMinC    int     `json:"hotend_min_c"`
+	HotendMaxC    int     `json:"hotend_max_c"`
+	ProducedAt    string  `json:"produced_at"`
+	Form          string  `json:"form"`
+	TareOverrideG *int    `json:"tare_override_g"`
+	GrossG        *int    `json:"gross_g"`
+	WeighedAt     *string `json:"weighed_at"`
+	Note          string  `json:"note"`
+	Archived      bool    `json:"archived"`
+	CreatedAt     string  `json:"created_at"`
+	UpdatedAt     string  `json:"updated_at"`
+
+	// Derived on read.
+	TareG      int    `json:"tare_g"`
+	RemainingG *int   `json:"remaining_g"` // nil until the spool has been weighed
+	Percent    *int   `json:"percent"`
+	Loc        *Loc   `json:"loc"`
+	Location   string `json:"location"`
+}
+
+type Store struct{ db *sql.DB }
+
+func now() string { return time.Now().UTC().Format(time.RFC3339) }
+
+func Open(path string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) Settings() (Settings, error) {
+	st := Settings{TareSpoolG: 250, TareRefillG: 35}
+	rows, err := s.db.Query(`SELECT key, value FROM settings`)
+	if err != nil {
+		return st, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return st, err
+		}
+		n, _ := strconv.Atoi(v)
+		switch k {
+		case "tare_spool_g":
+			st.TareSpoolG = n
+		case "tare_refill_g":
+			st.TareRefillG = n
+		}
+	}
+	return st, rows.Err()
+}
+
+func (s *Store) SaveSettings(st Settings) error {
+	for k, v := range map[string]int{"tare_spool_g": st.TareSpoolG, "tare_refill_g": st.TareRefillG} {
+		if _, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, strconv.Itoa(v)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p.material_id, p.variant_id,
+  p.color_hex, p.color2_hex, p.color_name, p.nominal_g, p.diameter_mm, p.length_m, p.dry_temp_c, p.dry_hours,
+  p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
+  p.weighed_at, p.note, p.archived, p.created_at, p.updated_at,
+  s.id, r.id, r.name, s.side, s.row_no, s.pos
+  FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id `
+
+// Spools returns spools matching an optional WHERE clause, newest first.
+func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
+	st, err := s.Settings()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(spoolSelect+where+` ORDER BY p.detail, p.color_name, p.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Spool{}
+	for rows.Next() {
+		var p Spool
+		var tare, gross, slotID, rackID, row, pos sql.NullInt64
+		var weighed, rack, side sql.NullString
+		if err := rows.Scan(&p.ID, &p.TrayUID, &p.TagUID, &p.Material, &p.Detail, &p.MaterialID, &p.VariantID,
+			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
+			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
+			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt,
+			&slotID, &rackID, &rack, &side, &row, &pos); err != nil {
+			return nil, err
+		}
+		p.TareG = st.TareSpoolG
+		if p.Form == "refill" {
+			p.TareG = st.TareRefillG
+		}
+		if tare.Valid {
+			n := int(tare.Int64)
+			p.TareOverrideG, p.TareG = &n, n
+		}
+		if weighed.Valid {
+			p.WeighedAt = &weighed.String
+		}
+		if gross.Valid {
+			g := int(gross.Int64)
+			rem := max(g-p.TareG, 0)
+			p.GrossG, p.RemainingG = &g, &rem
+			if p.NominalG > 0 {
+				pct := min(rem*100/p.NominalG, 100)
+				p.Percent = &pct
+			}
+		}
+		if slotID.Valid {
+			p.Loc = &Loc{slotID.Int64, rackID.Int64, rack.String, side.String, int(row.Int64), int(pos.Int64)}
+			p.Location = p.Loc.String()
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+var ErrNotFound = errors.New("not found")
+
+func (s *Store) Spool(id int64) (*Spool, error) {
+	l, err := s.Spools(`WHERE p.id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(l) == 0 {
+		return nil, ErrNotFound
+	}
+	return &l[0], nil
+}
+
+// UpsertTag stores what a tag says about a spool and returns its id and
+// whether the spool is new. User-edited fields are left alone on update.
+func (s *Store) UpsertTag(t *bambu.Tag, form string) (id int64, created bool, err error) {
+	err = s.db.QueryRow(`SELECT id FROM spools WHERE tray_uid = ?`, t.TrayUID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		res, err := s.db.Exec(`INSERT INTO spools(tray_uid, tag_uid, material, detail, material_id, variant_id,
+			color_hex, color2_hex, color_name, nominal_g, diameter_mm, length_m, dry_temp_c, dry_hours, bed_temp_c,
+			hotend_min_c, hotend_max_c, produced_at, form, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			t.TrayUID, t.TagUID, t.Material, t.Detail, t.MaterialID, t.VariantID, t.ColorHex, t.Color2Hex,
+			ColorName(t.ColorHex), t.NominalG, t.DiameterMM, t.LengthM, t.DryTempC, t.DryHours, t.BedTempC,
+			t.HotendMinC, t.HotendMaxC, t.ProducedAt, form, now(), now())
+		if err != nil {
+			return 0, false, err
+		}
+		id, err = res.LastInsertId()
+		return id, true, err
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	_, err = s.db.Exec(`UPDATE spools SET tag_uid=?, archived=0, updated_at=? WHERE id=?`, t.TagUID, now(), id)
+	return id, false, err
+}
+
+func (s *Store) RecordWeight(id int64, gross int) error {
+	at := now()
+	if _, err := s.db.Exec(`UPDATE spools SET gross_g=?, weighed_at=?, updated_at=? WHERE id=?`, gross, at, at, id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO weighings(spool_id, gross_g, at) VALUES(?,?,?)`, id, gross, at)
+	return err
+}
+
+type Weighing struct {
+	GrossG int    `json:"gross_g"`
+	At     string `json:"at"`
+}
+
+func (s *Store) Weighings(id int64) ([]Weighing, error) {
+	rows, err := s.db.Query(`SELECT gross_g, at FROM weighings WHERE spool_id=? ORDER BY id DESC LIMIT 50`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Weighing{}
+	for rows.Next() {
+		var w Weighing
+		if err := rows.Scan(&w.GrossG, &w.At); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// AssignSlot puts the spool in the first free slot of a rack of the given
+// kind. It reports false when every such slot is taken.
+func (s *Store) AssignSlot(id int64, kind string) (bool, error) {
+	var slot int64
+	err := s.db.QueryRow(`SELECT s.id FROM slots s JOIN racks r ON r.id = s.rack_id
+		WHERE r.kind = ? AND NOT EXISTS (SELECT 1 FROM spools p WHERE p.slot_id = s.id)
+		ORDER BY r.id, s.side_idx, s.row_no, s.pos LIMIT 1`, kind).Scan(&slot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, s.SetSlot(id, &slot)
+}
+
+func (s *Store) SetSlot(id int64, slot *int64) error {
+	_, err := s.db.Exec(`UPDATE spools SET slot_id=?, updated_at=? WHERE id=?`, slot, now(), id)
+	return err
+}
+
+func (s *Store) Exec(q string, args ...any) error {
+	_, err := s.db.Exec(q, args...)
+	return err
+}
+
+type SlotView struct {
+	ID      int64  `json:"id"`
+	SideIdx int    `json:"side_idx"`
+	Side    string `json:"side"`
+	Row     int    `json:"row"`
+	Slot    int    `json:"slot"`
+	Spool   *Spool `json:"spool"`
+}
+
+type Rack struct {
+	ID    int64      `json:"id"`
+	Name  string     `json:"name"`
+	Kind  string     `json:"kind"`
+	Sides []string   `json:"sides"`
+	Rows  int        `json:"rows"`
+	Cols  int        `json:"slots_per_row"`
+	Slots []SlotView `json:"slots"`
+}
+
+func (s *Store) Racks() ([]Rack, error) {
+	spools, err := s.Spools(`WHERE p.slot_id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	bySlot := map[int64]*Spool{}
+	for i := range spools {
+		bySlot[spools[i].Loc.SlotID] = &spools[i]
+	}
+	rows, err := s.db.Query(`SELECT r.id, r.name, r.kind, s.id, s.side_idx, s.side, s.row_no, s.pos
+		FROM racks r JOIN slots s ON s.rack_id = r.id ORDER BY r.id, s.side_idx, s.row_no, s.pos`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Rack{}
+	for rows.Next() {
+		var r Rack
+		var v SlotView
+		if err := rows.Scan(&r.ID, &r.Name, &r.Kind, &v.ID, &v.SideIdx, &v.Side, &v.Row, &v.Slot); err != nil {
+			return nil, err
+		}
+		if len(out) == 0 || out[len(out)-1].ID != r.ID {
+			out = append(out, r)
+		}
+		cur := &out[len(out)-1]
+		if v.SideIdx == len(cur.Sides) {
+			cur.Sides = append(cur.Sides, v.Side)
+		}
+		cur.Rows, cur.Cols = max(cur.Rows, v.Row), max(cur.Cols, v.Slot)
+		v.Spool = bySlot[v.ID]
+		cur.Slots = append(cur.Slots, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddRack(name, kind string, sides []string, rowCount, cols int) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO racks(name, kind, created_at) VALUES(?,?,?)`, name, kind, now())
+	if err != nil {
+		return err
+	}
+	rack, _ := res.LastInsertId()
+	for si, side := range sides {
+		for r := 1; r <= rowCount; r++ {
+			for c := 1; c <= cols; c++ {
+				if _, err := tx.Exec(`INSERT INTO slots(rack_id, side_idx, side, row_no, pos) VALUES(?,?,?,?,?)`,
+					rack, si, side, r, c); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return tx.Commit()
+}
