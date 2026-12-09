@@ -46,10 +46,11 @@ Simulated scans take the same code path as real ones.
 ## How it works
 
 - **Identity.** Both tags on a spool carry the same tray UID, which is the spool's key. Either side can be scanned.
-- **Remaining filament.** The tag does not record usage, so remaining = scale reading − empty carrier weight. The defaults (250 g spool, 35 g refill core) are estimates: weigh your own empties and set them under **Settings**. One spool can have its own empty weight in its detail view.
+- **Remaining filament.** The tag does not record usage, so remaining = scale reading − empty weight. The empty weight depends on the state the roll is in, and the scale cannot tell states apart, so each roll has a **state**: new and wrapped, new and unwrapped, part-used in a bag, bare, and so on. Each state has its own empty weight and says whether the roll is a spool or a refill; an unopened state counts the roll as full and ignores the scale. Edit the states under **Settings** and weigh each one empty on your station: the starting values (250 g spool, 35 g refill core) are estimates.
+- **Choosing the state.** The server picks one on each scan: the state the roll was last in, or for a new roll "wrapped" if it came from a purchase and otherwise the usual open state for its kind. The station shows it under the location. Turn the knob to pick another and press to confirm; the same weighing is re-sent with the new state. It can also be changed in the roll's detail view.
 - **Placement.** A rack holds spools, refills, or both. A spool seen for the first time gets the first free slot in a rack that takes its kind, in the order racks were added; what a rack holds can be changed later on the Racks page. It keeps that slot while it is out being printed, so scanning it again sends it back to the same place. Archiving a used-up spool frees the slot.
 - **Scan without weight.** If the platform reads under 30 g the scan only looks the spool up. Hold a tag to the reader to ask "where does this go?".
-- **Refills.** The tag does not say whether a roll is a bare refill. A first scan weighing about nominal + refill core is taken to be a refill; anything else a spool. A part-used spool with roughly 785–885 g left lands in the same window, so check the type on the display and correct it in the spool's detail view if needed. When you load a refill onto a spool, press **Loaded onto a spool** there: it moves to a spool slot and switches to the spool's empty weight.
+- **Refills.** The tag does not say whether a roll is a bare refill, so for a roll with no purchase to go by, a first scan weighing about nominal + refill core is taken to be a refill and anything else a spool. Correct it with the knob or in the detail view. When you load a refill onto a spool, pick a spool state (or press **Loaded onto a spool**): it moves to a spool slot unless its rack holds both.
 - **Do I have enough.** Spools are matched on filament type and tag colour. The emptiest spool that still covers the job is offered first so part-used spools get finished. If no loaded spool is enough it says whether a refill is, or whether only the combined stock is.
 
 - **Check a model.** Paste a MakerWorld model link on **Check a Model**. The server reads the model's print profiles, adds up the grams of each filament across the selected ones, and matches each against stock of the same material by colour nearness (the designer's slicer colours are rarely an exact Bambu colour, so check the swatches). Whatever is missing or short goes into a list to order. If the linked profile is one part of a set ("1/2 …", "2/2 …"), the other parts for the same printer are selected with it. When the model has a ready-to-build kit, its filament list names the exact store filaments (for example "PLA Matte, Matte Terracotta (11203)", code `A01-R2`). That code is the variant id on a spool's tag, so stock is matched by code first, with near colours offered as substitutes, and the order list uses the real names with store links. The kit gives no amounts, so each kit filament is tied to a sliced colour to get its grams: by tag colour when you own one, otherwise by the colour words in its name. Rolls on the Purchases page that are bought but not scanned in yet count as well: a kit filament with the same code already on order is shown as "On order" and left off the list to buy. This uses the JSON endpoint MakerWorld's own pages call, which is not a documented API and may change or start refusing requests.
@@ -70,8 +71,11 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
 | PN532 NFC module | Set its mode switches to I2C |
 | HX711 amplifier + 5 kg bar load cell | 1 g resolution is plenty |
 | 2" ST7789 SPI display, 240×320 | |
+| EC11 rotary encoder with push switch, and a knob | Picks the roll state; also zeroes and calibrates the scale |
 
 ### Wiring
+
+![Wiring diagram](docs/wiring.svg)
 
 | Signal | ESP32-S3 pin |
 | --- | --- |
@@ -80,7 +84,9 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
 | HX711 DOUT / SCK | 4 / 5 |
 | Display SCL (clock) / SDA (data) | 12 / 11 |
 | Display CS / DC / RST / BL | 10 / 13 / 14 / 21 |
-| Push button (other leg to GND) | 15 |
+| Rotary encoder CLK / DT / SW (common pins to GND) | 16 / 17 / 15 |
+
+The encoder is wired as a bare 5-pin EC11: the three pins on one side are A, C (common) and B, and the two on the other side are the push switch. C and one switch pin go to GND; no resistors are needed because the firmware enables the ESP32's pull-ups. If turning the knob moves the list the wrong way, swap A and B. If yours is instead a 5-pin breakout board labelled CLK, DT, SW, + and GND, wire CLK to 16, DT to 17, SW to 15, + to 3V3 and GND to GND.
 
 Power everything from 3V3 and GND. All pins are set in `firmware/include/config.h`.
 
@@ -88,7 +94,7 @@ The tags sit inside the spool's side walls near the hub. Mount the PN532 flat un
 
 ### Enclosure
 
-`enclosure/station.scad` is a parametric OpenSCAD design with four parts: a base tray, a round weighing platform, a spacer for the load cell, and a sloped front cover holding the display and a 12 mm panel push button. Set `part` at the top of the file to export each one. The base is 170 × 240 mm.
+`enclosure/station.scad` is a parametric OpenSCAD design with four parts: a base tray, a round weighing platform, a spacer for the load cell, and a sloped front cover holding the display and the rotary encoder (7 mm hole). Set `part` at the top of the file to export each one. The base is 170 × 240 mm.
 
 ![Assembly with a spool outline](enclosure/assembly.png)
 
@@ -112,7 +118,7 @@ Needs [PlatformIO](https://platformio.org/install/cli).
 
 ### Calibrate the scale
 
-Hold the button for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. A short press zeroes the scale.
+With nothing on the platform, hold the knob in for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. A short press zeroes the scale.
 
 ## Station API
 
@@ -123,7 +129,7 @@ Authorization: Bearer <STATION_TOKEN>        (only if the server has one)
 {"blocks": "<hex of tag blocks 0-19>", "weight_g": 1249.5}
 ```
 
-`weight_g` is optional. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
+`weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
 
 ## Tests
 

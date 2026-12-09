@@ -4,7 +4,7 @@
 //   base      tray holding the load cell, tag reader, ESP32 and HX711
 //   platform  round plate the spool lies on, bolted to the load cell's free end
 //   spacer    block between the load cell and the platform
-//   cover     sloped lid over the front bay, holding the display and a button
+//   cover     sloped lid over the front bay, holding the display and the knob
 //
 // The spool lies flat on the platform, centred by the hub boss. The reader sits
 // under the platform, fixed to the base so it does not load the scale. Turn
@@ -83,8 +83,8 @@ disp_win_dx = 0;     // window offset from the board centre
 disp_win_dy = 0;
 disp_header_side = 1; // 1: header pins on the +x short edge, -1: on -x
 frame_h = 5;
-button_d = 12.2;     // panel push button; 0 for none
-button_x = 48;
+knob_d = 7.2;        // hole for the rotary encoder's threaded bushing (EC11); 0 for none
+knob_x = 48;
 notch_x = -55;       // wire pass between the bays
 notch_w = 16;
 
@@ -247,7 +247,7 @@ module cover() {
       }
     }
     on_slope(disp_x) translate([disp_win_dx, disp_win_dy, 0]) cube([disp_win_w, disp_win_h, 4 * cover_t], center = true);
-    if (button_d > 0) on_slope(button_x) cylinder(d = button_d, h = 30, center = true);
+    if (knob_d > 0) on_slope(knob_x) cylinder(d = knob_d, h = 30, center = true);
     // wire pass, matching the notch in the divider
     translate([notch_x - notch_w / 2, yb - 7, bay_wall_h - lip_h - 1]) cube([notch_w, 8, lip_h + 13]);
   }

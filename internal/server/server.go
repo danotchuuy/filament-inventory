@@ -71,6 +71,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/filaments", s.handleFilaments)
 	mux.HandleFunc("GET /api/find", s.handleFind)
 	mux.HandleFunc("GET /api/makerworld", s.handleMakerworld)
+	mux.HandleFunc("GET /api/states", s.handleStates)
+	mux.HandleFunc("POST /api/states", s.handleAddState)
+	mux.HandleFunc("PUT /api/states/{id}", s.handlePutState)
+	mux.HandleFunc("DELETE /api/states/{id}", s.handleDeleteState)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
@@ -116,12 +120,13 @@ func pathID(r *http.Request) int64 {
 
 // ScanResult is what the station shows after a scan.
 type ScanResult struct {
-	Spool    *Spool `json:"spool"`
-	New      bool   `json:"new"`
-	Weighed  bool   `json:"weighed"`
-	Location string `json:"location"` // empty when no slot is free
-	Message  string `json:"message"`
-	At       string `json:"at"`
+	Spool    *Spool  `json:"spool"`
+	New      bool    `json:"new"`
+	Weighed  bool    `json:"weighed"`
+	Location string  `json:"location"` // empty when no slot is free
+	Message  string  `json:"message"`
+	At       string  `json:"at"`
+	States   []State `json:"states"` // what the station offers on its knob
 }
 
 // guessForm decides whether a first-seen roll is a bare refill. A full
@@ -138,7 +143,13 @@ func guessForm(nominal int, gross *int, st Settings) string {
 	return "spool"
 }
 
-func (s *Server) scan(dump []byte, gross *int) (*ScanResult, error) {
+// scanOpts are the optional parts of a scan.
+type scanOpts struct {
+	StateID *int64 // the state chosen on the station; nil lets the server pick
+	Amend   bool   // a re-send of the previous scan with a different state
+}
+
+func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error) {
 	tag, err := bambu.Parse(dump)
 	if err != nil {
 		return nil, badRequest{err}
@@ -172,13 +183,36 @@ func (s *Server) scan(dump []byte, gross *int) (*ScanResult, error) {
 		}
 	}
 	if gross != nil {
-		if err := s.store.RecordWeight(id, *gross); err != nil {
+		if err := s.store.RecordWeight(id, *gross, opt.Amend); err != nil {
 			return nil, err
 		}
 	}
 	sp, err := s.store.Spool(id)
 	if err != nil {
 		return nil, err
+	}
+	// Settle the roll's state: the one chosen at the station, else the one
+	// it was last in, else a likely default.
+	states, err := s.store.States()
+	if err != nil {
+		return nil, err
+	}
+	var state *State
+	switch {
+	case opt.StateID != nil:
+		if state = findState(states, *opt.StateID); state == nil {
+			return nil, badRequest{errors.New("no such state")}
+		}
+	case sp.StateID == nil:
+		state = defaultState(states, sp.Form, fromOrder)
+	}
+	if state != nil {
+		if err := s.store.setState(sp, state); err != nil {
+			return nil, err
+		}
+		if sp, err = s.store.Spool(id); err != nil {
+			return nil, err
+		}
 	}
 	if sp.Loc == nil {
 		if _, err := s.store.AssignSlot(id, sp.Form); err != nil {
@@ -188,7 +222,7 @@ func (s *Server) scan(dump []byte, gross *int) (*ScanResult, error) {
 			return nil, err
 		}
 	}
-	res := &ScanResult{Spool: sp, New: created, Weighed: gross != nil, Location: sp.Location, At: now()}
+	res := &ScanResult{Spool: sp, New: created, Weighed: gross != nil, Location: sp.Location, At: now(), States: states}
 	switch {
 	case sp.Loc == nil:
 		res.Message = "No free " + sp.Form + " slot. Add a rack on the web page."
@@ -229,6 +263,8 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Blocks  string   `json:"blocks"`   // hex of the tag's blocks from block 0
 		WeightG *float64 `json:"weight_g"` // gross scale reading; omit when not weighed
+		StateID *int64   `json:"state_id"` // chosen on the station's knob; omit to let the server pick
+		Amend   bool     `json:"amend"`    // same placement re-sent with another state
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -243,7 +279,7 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 		g := int(*req.WeightG + 0.5)
 		gross = &g
 	}
-	res, err := s.scan(dump, gross)
+	res, err := s.scan(dump, gross, scanOpts{req.StateID, req.Amend})
 	s.writeScan(w, res, err)
 }
 
@@ -263,6 +299,8 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 		ColorHex  string `json:"color_hex"` // RRGGBB or RRGGBBAA
 		NominalG  int    `json:"nominal_g"`
 		GrossG    *int   `json:"gross_g"`
+		StateID   *int64 `json:"state_id"`
+		Amend     bool   `json:"amend"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -296,7 +334,7 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	res, err := s.scan(dump, req.GrossG)
+	res, err := s.scan(dump, req.GrossG, scanOpts{req.StateID, req.Amend})
 	s.writeScan(w, res, err)
 }
 
@@ -360,6 +398,7 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 		TareOverrideG json.RawMessage `json:"tare_override_g"` // number, or null to clear
 		CostCents     json.RawMessage `json:"cost_cents"`      // number, or null to clear
 		OrderItemID   json.RawMessage `json:"order_item_id"`   // a pending purchase item, or null to unlink
+		StateID       json.RawMessage `json:"state_id"`        // a state, or null for none
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -410,7 +449,7 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "gross_g out of range")
 			return
 		}
-		errs = append(errs, s.store.RecordWeight(id, *req.GrossG))
+		errs = append(errs, s.store.RecordWeight(id, *req.GrossG, false))
 	}
 	if req.Form != nil && *req.Form != old.Form {
 		if *req.Form != "spool" && *req.Form != "refill" {
@@ -422,9 +461,50 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 		// rack that takes both it stays where it is.
 		if old.Loc != nil && old.Loc.RackKind == "any" {
 			do(`UPDATE spools SET form=?, updated_at=? WHERE id=?`, *req.Form)
-		} else if do(`UPDATE spools SET form=?, slot_id=NULL, updated_at=? WHERE id=?`, *req.Form); !old.Archived {
+		} else {
+			do(`UPDATE spools SET form=?, slot_id=NULL, updated_at=? WHERE id=?`, *req.Form)
+		}
+		// Its old state belonged to the other kind; move it to the usual
+		// open state of the new one so the right empty weight applies.
+		if old.StateID != nil && len(req.StateID) == 0 {
+			states, err := s.store.States()
+			errs = append(errs, err)
+			if st := defaultState(states, *req.Form, false); st != nil {
+				do(`UPDATE spools SET state_id=?, updated_at=? WHERE id=?`, st.ID)
+			} else {
+				do(`UPDATE spools SET state_id=NULL, updated_at=? WHERE id=?`)
+			}
+		}
+		if cur, err := s.store.Spool(id); err == nil && cur.Loc == nil && !old.Archived {
 			_, err := s.store.AssignSlot(id, *req.Form)
 			errs = append(errs, err)
+		}
+	}
+	if len(req.StateID) > 0 {
+		var sid *int64
+		if err := json.Unmarshal(req.StateID, &sid); err != nil {
+			fail(w, http.StatusBadRequest, "state_id must be a number or null")
+			return
+		}
+		states, err := s.store.States()
+		cur, err2 := s.store.Spool(id) // re-read: the form may just have changed above
+		if err := errors.Join(err, err2); err != nil {
+			failErr(w, err)
+			return
+		}
+		var state *State
+		if sid != nil {
+			if state = findState(states, *sid); state == nil {
+				fail(w, http.StatusBadRequest, "no such state")
+				return
+			}
+		}
+		errs = append(errs, s.store.setState(cur, state))
+		if state != nil && !cur.Archived {
+			if after, err := s.store.Spool(id); err == nil && after.Loc == nil {
+				_, err := s.store.AssignSlot(id, after.Form)
+				errs = append(errs, err)
+			}
 		}
 	}
 	if req.Archived != nil {

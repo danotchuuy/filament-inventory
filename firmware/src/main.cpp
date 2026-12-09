@@ -2,7 +2,9 @@
 //
 // Put a spool on the platform: the PN532 reads its tag, the load cell weighs
 // it, both go to the inventory server, and the display shows where the spool
-// belongs. All inventory logic lives on the server.
+// belongs. The server also picks the state the roll is probably in (wrapped,
+// bagged, bare...); turn the knob to choose another and press to confirm.
+// All inventory logic lives on the server.
 #include <Arduino.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_PN532.h>
@@ -32,6 +34,35 @@ static float calFactor = 420.0f; // raw counts per gram; replaced by calibration
 static bool idleDirty = true;      // the idle screen needs a full redraw
 static bool showingResult = false; // a scan result is on screen
 static uint32_t resultAt = 0;
+
+// What the last scan returned, kept so the knob can change the roll's state.
+static const uint8_t MAX_STATES = 12;
+static struct {
+  long id;
+  char name[41];
+} states[MAX_STATES];
+static uint8_t stateCount = 0;
+static long currentState = -1;
+static bool lastScanOk = false;
+static float lastGrams = 0;
+static String lastPayload;
+
+// One count per detent: on a falling edge of A, B tells the direction.
+static volatile int32_t encCount = 0;
+static void IRAM_ATTR onEncoder() {
+  static uint32_t lastUs = 0;
+  uint32_t t = micros();
+  if (t - lastUs < 1500) return; // contact bounce
+  lastUs = t;
+  encCount += digitalRead(PIN_ENC_B) ? 1 : -1;
+}
+static int32_t encoderDelta() {
+  noInterrupts();
+  int32_t d = encCount;
+  encCount = 0;
+  interrupts();
+  return d;
+}
 
 // ---------- display ----------
 
@@ -98,6 +129,16 @@ static void drawResult(JsonDocument &doc) {
   JsonObject loc = sp["loc"];
   bool placed = !loc.isNull();
 
+  // Remember the states on offer and which one the server applied.
+  stateCount = 0;
+  for (JsonObject st : doc["states"].as<JsonArray>()) {
+    if (stateCount == MAX_STATES) break;
+    states[stateCount].id = st["id"] | -1L;
+    strlcpy(states[stateCount].name, st["name"] | "", sizeof(states[0].name));
+    stateCount++;
+  }
+  currentState = sp["state_id"] | -1L;
+
   tft.fillScreen(BG);
   tft.fillRoundRect(8, 8, 44, 44, 6, parseColor(sp["color_hex"] | ""));
   tft.drawRoundRect(8, 8, 44, 44, 6, DIM);
@@ -144,10 +185,16 @@ static void drawResult(JsonDocument &doc) {
     tft.setCursor(8, 150);
     tft.print("Add a rack on the web page");
   }
+  char stateName[27];
+  strlcpy(stateName, sp["state"] | "", sizeof(stateName)); // 26 characters fit the width
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setTextSize(2);
+  tft.setCursor(8, 208);
+  tft.print(stateName);
   tft.setTextColor(DIM);
   tft.setTextSize(1);
-  tft.setCursor(8, 226);
-  tft.print((const char *)(doc["message"] | ""));
+  tft.setCursor(8, 230);
+  tft.print(stateCount > 0 ? "Turn the knob to change the state" : (const char *)(doc["message"] | ""));
   showingResult = true;
   idleDirty = true;
   resultAt = millis();
@@ -262,7 +309,10 @@ static void ensureWifi() {
   while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) delay(200);
 }
 
-static void sendScan(const uint8_t *dump, float grams) {
+// Sends a scan. stateId >= 0 re-sends the same placement with the state the
+// user picked on the knob. Returns true when the server answered with a result.
+static bool sendScan(const uint8_t *dump, float grams, long stateId = -1) {
+  lastGrams = grams;
   static const char hexChars[] = "0123456789abcdef";
   String body;
   body.reserve(BLOCKS_TO_READ * 32 + 64);
@@ -276,12 +326,16 @@ static void sendScan(const uint8_t *dump, float grams) {
     body += ",\"weight_g\":";
     body += String(grams, 1);
   }
+  if (stateId >= 0) {
+    body += ",\"amend\":true,\"state_id\":";
+    body += String(stateId);
+  }
   body += "}";
 
   ensureWifi();
   if (WiFi.status() != WL_CONNECTED) {
     message("No WiFi", ST77XX_RED, "Scan not sent", WIFI_SSID);
-    return;
+    return false;
   }
   HTTPClient http;
   http.setTimeout(8000);
@@ -295,12 +349,65 @@ static void sendScan(const uint8_t *dump, float grams) {
   JsonDocument doc;
   bool parsed = code > 0 && deserializeJson(doc, payload) == DeserializationError::Ok;
   if (code == 200 && parsed) {
+    lastPayload = payload;
     drawResult(doc);
-  } else if (code <= 0) {
+    return true;
+  }
+  if (code <= 0) {
     message("Server", ST77XX_RED, "Cannot reach server", SERVER_URL);
   } else {
     message("Server", ST77XX_RED, parsed ? String((const char *)(doc["error"] | "error")) : String("HTTP ") + code);
   }
+  return false;
+}
+
+static void redrawResult() {
+  JsonDocument doc;
+  if (deserializeJson(doc, lastPayload) == DeserializationError::Ok) drawResult(doc);
+}
+
+// Shows the states as a list the knob scrolls through. Returns the id of
+// the one confirmed with a press, or -1 if the knob is left alone for 8 s.
+static long chooseState(int32_t firstMove) {
+  const uint8_t rows = 9, rowH = 22;
+  int sel = 0;
+  for (uint8_t i = 0; i < stateCount; i++) {
+    if (states[i].id == currentState) sel = i;
+  }
+  sel = constrain(sel + firstMove, 0, stateCount - 1);
+  header("Roll state", ST77XX_CYAN);
+  tft.setTextWrap(false);
+  tft.setTextSize(2);
+  int drawn = -1;
+  uint32_t lastTouch = millis();
+  while (digitalRead(PIN_BUTTON) == LOW) delay(10); // the press that opened the list
+  while (millis() - lastTouch < 8000) {
+    int32_t d = encoderDelta();
+    if (d != 0) {
+      sel = constrain(sel + d, 0, stateCount - 1);
+      lastTouch = millis();
+    }
+    if (sel != drawn) {
+      int top = constrain(sel - rows / 2, 0, max(0, stateCount - rows));
+      for (uint8_t r = 0; r < rows && top + r < stateCount; r++) {
+        bool on = top + r == sel;
+        tft.fillRect(0, 36 + r * rowH, tft.width(), rowH, on ? ST77XX_YELLOW : BG);
+        tft.setTextColor(on ? ST77XX_BLACK : (states[top + r].id == currentState ? ST77XX_CYAN : FG));
+        tft.setCursor(8, 39 + r * rowH);
+        char name[27];
+        strlcpy(name, states[top + r].name, sizeof(name));
+        tft.print(name);
+      }
+      drawn = sel;
+    }
+    if (digitalRead(PIN_BUTTON) == LOW) {
+      delay(30);
+      while (digitalRead(PIN_BUTTON) == LOW) delay(10);
+      return states[sel].id;
+    }
+    delay(15);
+  }
+  return -1;
 }
 
 // ---------- main ----------
@@ -308,6 +415,9 @@ static void sendScan(const uint8_t *dump, float grams) {
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
+  pinMode(PIN_ENC_A, INPUT_PULLUP);
+  pinMode(PIN_ENC_B, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(PIN_ENC_A), onEncoder, FALLING);
   pinMode(PIN_TFT_BL, OUTPUT);
   digitalWrite(PIN_TFT_BL, HIGH);
 
@@ -337,6 +447,7 @@ void setup() {
 
 void loop() {
   handleButton();
+  encoderDelta(); // turning the knob with nothing on the platform does nothing
 
   uint8_t uid[7], uidLen = 0;
   if (!nfcOk || !nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLen, 150)) {
@@ -353,10 +464,12 @@ void loop() {
   }
 
   message("Weighing", ST77XX_CYAN, "Hold still...");
-  sendScan(dump, stableGrams());
+  encoderDelta();
+  lastScanOk = sendScan(dump, stableGrams());
 
   // Leave the result up until the spool has been lifted off, so one
-  // placement is one scan.
+  // placement is one scan. Meanwhile a turn or press of the knob opens the
+  // list of states; picking one re-sends this same scan with it.
   uint8_t misses = 0;
   while (misses < 3) {
     if (nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLen, 150)) {
@@ -364,8 +477,22 @@ void loop() {
     } else {
       misses++;
     }
-    handleButton();
-    delay(200);
+    int32_t turned = encoderDelta();
+    if (lastScanOk && stateCount > 0 && (turned != 0 || digitalRead(PIN_BUTTON) == LOW)) {
+      long pick = chooseState(turned);
+      if (pick < 0 || pick == currentState) {
+        redrawResult();
+      } else {
+        message("Saving", ST77XX_CYAN, "Updating state...");
+        if (!sendScan(dump, lastGrams, pick)) {
+          delay(2000);
+          redrawResult();
+        }
+      }
+      encoderDelta();
+      misses = 0;
+    }
+    delay(100);
   }
   resultAt = millis();
 }

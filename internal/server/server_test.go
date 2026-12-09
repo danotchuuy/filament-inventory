@@ -388,8 +388,16 @@ func TestPurchases(t *testing.T) {
 	scan(uidA, "PLA Basic", "A00-K0", 1000)
 	// No code on the item, but only one colour of PLA Matte is waiting.
 	m := scan(uidB, "PLA Matte", "A01-R2", 650)
-	if m.Spool.CostCents == nil || *m.Spool.CostCents != 1999 || m.Spool.ValueCents == nil || *m.Spool.ValueCents != 799 {
-		t.Errorf("matte: cost %v value %v", m.Spool.CostCents, m.Spool.ValueCents)
+	// A roll straight from a purchase is taken to be still wrapped, so it
+	// counts as full whatever the scale says.
+	if m.Spool.CostCents == nil || *m.Spool.CostCents != 1999 || !m.Spool.Sealed || *m.Spool.ValueCents != 1999 {
+		t.Errorf("matte: cost %v sealed %v value %v", m.Spool.CostCents, m.Spool.Sealed, m.Spool.ValueCents)
+	}
+	// Once marked as an open spool, the value follows what is left on it.
+	var open Spool
+	c.do("PATCH", "/api/spools/"+itoa(m.Spool.ID), map[string]any{"state_id": stateID(t, c, "Partial spool, no cover")}, &open)
+	if open.Sealed || *open.RemainingG != 400 || *open.ValueCents != 799 {
+		t.Errorf("matte opened: sealed %v, %d g, value %d", open.Sealed, *open.RemainingG, *open.ValueCents)
 	}
 	// A filament nobody ordered gets no cost.
 	if g := scan(uidC, "PETG HF", "G02-G0", 1250); g.Spool.CostCents != nil {
@@ -561,5 +569,78 @@ func TestRackKindMigration(t *testing.T) {
 	store.db.QueryRow(`SELECT COUNT(*) FROM slots`).Scan(&n)
 	if n != 0 {
 		t.Errorf("%d slots survived their rack; foreign keys are off", n)
+	}
+}
+
+func stateID(t *testing.T, c client, name string) int64 {
+	t.Helper()
+	var states []State
+	c.do("GET", "/api/states", nil, &states)
+	for _, st := range states {
+		if st.Name == name {
+			return st.ID
+		}
+	}
+	t.Fatalf("no state named %q in %+v", name, states)
+	return 0
+}
+
+func TestStates(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "spool", "rows": 1, "slots_per_row": 4}, nil)
+	c.do("POST", "/api/racks", map[string]any{"name": "Shelf", "kind": "refill", "rows": 1, "slots_per_row": 4}, nil)
+	var states []State
+	if c.do("GET", "/api/states", nil, &states); len(states) != 6 {
+		t.Fatalf("seeded states: %+v", states)
+	}
+	// A bagged part-used spool weighs 20 g more than a bare one.
+	bag := stateID(t, c, "Partial spool, aftermarket bag")
+	c.do("PUT", "/api/states/"+itoa(bag), map[string]any{"name": "Partial spool, aftermarket bag", "form": "spool", "tare_g": 270}, nil)
+
+	scan := func(extra map[string]any) ScanResult {
+		t.Helper()
+		body := map[string]any{"tray_uid": uidA, "detail": "PLA Basic", "color_hex": "00ae42", "nominal_g": 1000, "gross_g": 770}
+		for k, v := range extra {
+			body[k] = v
+		}
+		var res ScanResult
+		if code := c.do("POST", "/api/sim/scan", body, &res); code != 200 {
+			t.Fatalf("scan: status %d", code)
+		}
+		return res
+	}
+	// First scan: the server picks the usual open state for a spool and
+	// sends the list for the station's knob.
+	a := scan(nil)
+	if a.Spool.State != "New spool, unwrapped" || *a.Spool.RemainingG != 520 || len(a.States) != 6 {
+		t.Errorf("default: %q %d g, %d states", a.Spool.State, *a.Spool.RemainingG, len(a.States))
+	}
+	// The knob is turned to "bagged": same placement re-sent. The empty
+	// weight changes and no second weighing is logged.
+	a = scan(map[string]any{"state_id": bag, "amend": true})
+	if a.Spool.State != "Partial spool, aftermarket bag" || *a.Spool.RemainingG != 500 || a.Location != "Rack 1 / Row 1 / Slot 1" {
+		t.Errorf("bagged: %q %d g at %q", a.Spool.State, *a.Spool.RemainingG, a.Location)
+	}
+	var detail struct{ Weighings []Weighing }
+	if c.do("GET", "/api/spools/"+itoa(a.Spool.ID), nil, &detail); len(detail.Weighings) != 1 {
+		t.Errorf("weighings after amend: %d", len(detail.Weighings))
+	}
+	// The next visit keeps the last state without being told.
+	if a = scan(map[string]any{"gross_g": 700}); a.Spool.State != "Partial spool, aftermarket bag" || *a.Spool.RemainingG != 430 {
+		t.Errorf("remembered: %q %d g", a.Spool.State, *a.Spool.RemainingG)
+	}
+	// Choosing a refill state moves it to the refill shelf; a wrapped one
+	// counts as full.
+	a = scan(map[string]any{"state_id": stateID(t, c, "New refill, wrapped"), "amend": true})
+	if a.Spool.Form != "refill" || !a.Spool.Sealed || *a.Spool.RemainingG != 1000 || a.Location != "Shelf / Row 1 / Slot 1" {
+		t.Errorf("wrapped refill: %s sealed %v %d g at %q", a.Spool.Form, a.Spool.Sealed, *a.Spool.RemainingG, a.Location)
+	}
+	// Deleting a state leaves its rolls on the general empty weight.
+	c.do("DELETE", "/api/states/"+itoa(*a.Spool.StateID), nil, nil)
+	if a = scan(map[string]any{"gross_g": 0}); a.Spool.Sealed {
+		t.Errorf("still sealed after its state was deleted")
+	}
+	if code := c.do("POST", "/api/sim/scan", map[string]any{"tray_uid": uidA, "state_id": 9999}, nil); code != http.StatusUnprocessableEntity {
+		t.Errorf("unknown state: status %d", code)
 	}
 }

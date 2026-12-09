@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS weighings(
   at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS states(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  form TEXT NOT NULL CHECK(form IN ('spool','refill')),
+  tare_g INTEGER NOT NULL DEFAULT 0,
+  sealed INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS invoices(
   id INTEGER PRIMARY KEY,
   filename TEXT NOT NULL,
@@ -155,8 +163,11 @@ type Spool struct {
 	UpdatedAt     string  `json:"updated_at"`
 	CostCents     *int    `json:"cost_cents"`    // what the roll cost when new
 	OrderItemID   *int64  `json:"order_item_id"` // the purchase it came from
+	StateID       *int64  `json:"state_id"`      // the condition it was last weighed in
 
 	// Derived on read.
+	State      string `json:"state"`  // the state's name
+	Sealed     bool   `json:"sealed"` // unopened: counted as full
 	TareG      int    `json:"tare_g"`
 	RemainingG *int   `json:"remaining_g"` // nil until the spool has been weighed
 	Percent    *int   `json:"percent"`
@@ -189,7 +200,8 @@ func Open(path string) (*Store, error) {
 	}
 	// Columns added after the first release; databases made before then
 	// gain them here.
-	for _, col := range []string{"cost_cents INTEGER", "order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL"} {
+	for _, col := range []string{"cost_cents INTEGER", "order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL",
+		"state_id INTEGER REFERENCES states(id) ON DELETE SET NULL"} {
 		var n int
 		name, _, _ := strings.Cut(col, " ")
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('spools') WHERE name = ?`, name).Scan(&n); err != nil {
@@ -203,7 +215,12 @@ func Open(path string) (*Store, error) {
 			}
 		}
 	}
-	return &Store{db: db, dir: filepath.Dir(path)}, nil
+	s := &Store{db: db, dir: filepath.Dir(path)}
+	if err := s.seedStates(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // migrateRackKinds rebuilds the racks table of a database made before racks
@@ -284,8 +301,9 @@ const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p
   p.color_hex, p.color2_hex, p.color_name, p.nominal_g, p.diameter_mm, p.length_m, p.dry_temp_c, p.dry_hours,
   p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
   p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id,
-  s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos
-  FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id `
+  s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos, st.id, st.name, st.tare_g, st.sealed
+  FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id
+  LEFT JOIN states st ON st.id = p.state_id `
 
 // Spools returns spools matching an optional WHERE clause, newest first.
 func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
@@ -301,18 +319,22 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 	out := []Spool{}
 	for rows.Next() {
 		var p Spool
-		var tare, gross, slotID, rackID, row, pos, cost, item sql.NullInt64
-		var weighed, rack, rackKind, side sql.NullString
+		var tare, gross, slotID, rackID, row, pos, cost, item, stateID, stateTare sql.NullInt64
+		var weighed, rack, rackKind, side, stateName sql.NullString
+		var sealed sql.NullBool
 		if err := rows.Scan(&p.ID, &p.TrayUID, &p.TagUID, &p.Material, &p.Detail, &p.MaterialID, &p.VariantID,
 			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
 			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
 			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item,
-			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos); err != nil {
+			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos, &stateID, &stateName, &stateTare, &sealed); err != nil {
 			return nil, err
 		}
 		p.TareG = st.TareSpoolG
 		if p.Form == "refill" {
 			p.TareG = st.TareRefillG
+		}
+		if stateID.Valid {
+			p.StateID, p.State, p.Sealed, p.TareG = &stateID.Int64, stateName.String, sealed.Bool, int(stateTare.Int64)
 		}
 		if tare.Valid {
 			n := int(tare.Int64)
@@ -325,10 +347,14 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 			g := int(gross.Int64)
 			rem := max(g-p.TareG, 0)
 			p.GrossG, p.RemainingG = &g, &rem
-			if p.NominalG > 0 {
-				pct := min(rem*100/p.NominalG, 100)
-				p.Percent = &pct
-			}
+		}
+		if p.Sealed && p.NominalG > 0 {
+			full := p.NominalG // an unopened roll is full; its wrapping makes the scale no guide
+			p.RemainingG = &full
+		}
+		if p.RemainingG != nil && p.NominalG > 0 {
+			pct := min(*p.RemainingG*100/p.NominalG, 100)
+			p.Percent = &pct
 		}
 		if item.Valid {
 			p.OrderItemID = &item.Int64
@@ -388,10 +414,22 @@ func (s *Store) UpsertTag(t *bambu.Tag, form string) (id int64, created bool, er
 	return id, false, err
 }
 
-func (s *Store) RecordWeight(id int64, gross int) error {
+// RecordWeight stores a scale reading. With amend, it corrects the latest
+// reading instead of adding one: the station re-sends a scan when the state
+// is changed on its knob, and that is still the same weighing.
+func (s *Store) RecordWeight(id int64, gross int, amend bool) error {
 	at := now()
 	if _, err := s.db.Exec(`UPDATE spools SET gross_g=?, weighed_at=?, updated_at=? WHERE id=?`, gross, at, at, id); err != nil {
 		return err
+	}
+	if amend {
+		res, err := s.db.Exec(`UPDATE weighings SET gross_g=?, at=? WHERE id = (SELECT MAX(id) FROM weighings WHERE spool_id=?)`, gross, at, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
 	}
 	_, err := s.db.Exec(`INSERT INTO weighings(spool_id, gross_g, at) VALUES(?,?,?)`, id, gross, at)
 	return err

@@ -44,7 +44,7 @@ async function inventory() {
     </div>
     ${rows.length ? `<table><thead><tr><th>Filament</th><th>Type</th><th class="num">Remaining</th><th>Location</th><th>Last weighed</th></tr></thead>
     <tbody>${rows.map(s => `<tr class="click" data-id="${s.id}">
-      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.form)}</span></td>
+      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span></td>
       <td class="num">${grams(s)}${s.percent == null ? '' : `<span class="bar"><i style="width:${s.percent}%"></i></span>`}</td>
       <td>${where(s)}</td><td class="muted">${esc(when(s.weighed_at))}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${spools.length ? 'Nothing matches.' : 'No spools yet. Scan one at the station, or try the simulator on the Station tab.'}</div>`}
@@ -59,6 +59,7 @@ async function inventory() {
 // ---------- spool detail ----------
 async function spoolDialog(id) {
   const [{ spool: s, weighings, same_filament }, racks, orders] = await Promise.all([api('GET', 'spools/' + id), api('GET', 'racks'), api('GET', 'orders')]);
+  const states = await api('GET', 'states');
   const pendingOpts = orders.flatMap(o => o.items.filter(i => i.pending > 0 || i.id === s.order_item_id).map(i =>
     `<option value="${i.id}" ${i.id === s.order_item_id ? 'selected' : ''}>${esc(i.product)} ${esc(i.name)} · ${esc(money(i.unit_cost_cents, o.currency))} · ${esc(o.order_no || o.ordered_at)}</option>`));
   const free = racks.flatMap(r => r.slots.filter(x => !x.spool).map(x =>
@@ -69,7 +70,8 @@ async function spoolDialog(id) {
     <div class="bigloc">${where(s)}</div>
     <dl>
       <dt>Remaining</dt><dd>${grams(s)}${s.percent == null ? '' : ` of ${s.nominal_g} g (${s.percent}%)`}</dd>
-      <dt>Scale reading</dt><dd>${s.gross_g == null ? '—' : s.gross_g + ' g'}, less ${s.tare_g} g empty ${esc(s.form)}${s.tare_override_g == null ? '' : ' (set for this one)'}</dd>
+      <dt>State</dt><dd>${esc(s.state) || '<span class="muted">not set</span>'}${s.sealed ? ' <span class="muted">(unopened, counted as full)</span>' : ''}</dd>
+      <dt>Scale reading</dt><dd>${s.gross_g == null ? '—' : s.gross_g + ' g'}${s.sealed ? '' : `, less ${s.tare_g} g empty weight${s.tare_override_g == null ? '' : ' (set for this one)'}`}</dd>
       <dt>Cost</dt><dd>${s.cost_cents == null ? '<span class="muted">not known</span>' : `${esc(money(s.cost_cents))} new${s.value_cents == null ? '' : `, ${esc(money(s.value_cents))} of filament left`}`}</dd>
       <dt>Print temps</dt><dd>nozzle ${s.hotend_min_c}–${s.hotend_max_c} °C, bed ${s.bed_temp_c} °C</dd>
       <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h</dd>
@@ -80,6 +82,7 @@ async function spoolDialog(id) {
       `<tr><td><span class="badge">${esc(o.form)}</span></td><td class="num">${grams(o)}</td><td>${where(o)}</td></tr>`).join('')}</table>` : ''}
     <h3>Edit</h3>
     <div class="row">
+      <label>State <select id="d-state"><option value="">Not set</option>${states.map(t => `<option value="${t.id}" ${t.id === s.state_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
       <label>Colour name <input id="d-color" value="${esc(s.color_name)}"></label>
       <label>Scale reading (g) <input id="d-gross" type="number" min="0" style="width:110px" value="${s.gross_g ?? ''}"></label>
       <label>Empty weight (g) <input id="d-tare" type="number" min="0" style="width:110px" placeholder="${s.tare_g}" value="${s.tare_override_g ?? ''}"></label>
@@ -109,6 +112,8 @@ async function spoolDialog(id) {
     const g = $('#d-gross').value, t = $('#d-tare').value;
     if (g !== '' && Number(g) !== s.gross_g) patch.gross_g = Number(g);
     if ((t === '' ? null : Number(t)) !== s.tare_override_g) patch.tare_override_g = t === '' ? null : Number(t);
+    const state = $('#d-state').value === '' ? null : Number($('#d-state').value);
+    if (state !== s.state_id) patch.state_id = state;
     const item = $('#d-item').value === '' ? null : Number($('#d-item').value), cost = $('#d-cost').value;
     if (item !== s.order_item_id) patch.order_item_id = item; // linking takes the purchase's cost
     else if ((cost === '' ? null : toCents(cost)) !== s.cost_cents) patch.cost_cents = cost === '' ? null : toCents(cost);
@@ -407,10 +412,10 @@ function scanCard(r) {
   const s = r.spool;
   return `<div>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span></div>
     <div class="bigloc">${r.location ? esc(r.location) : 'No free slot'}</div>
-    <div>${grams(s)} · <span class="muted">${esc(r.message)} · ${esc(when(r.at))}</span></div>`;
+    <div>${grams(s)} · ${esc(s.state)} · <span class="muted">${esc(r.message)} · ${esc(when(r.at))}</span></div>`;
 }
 async function station() {
-  const spools = await api('GET', 'spools');
+  const [spools, simStates] = await Promise.all([api('GET', 'spools'), api('GET', 'states')]);
   main.innerHTML = `<div class="panel"><h2>Last scan</h2><div id="s-last"></div></div>
     <div class="panel"><h2>Simulate a scan</h2>
     <p class="muted">Runs the same path as the hardware, so you can try the flow without it. Simulated spools are real inventory entries; delete them when done.</p>
@@ -420,6 +425,7 @@ async function station() {
       <label>Colour <input id="s-color" type="color" value="#00ae42"></label>
       <label>Nominal (g) <input id="s-nom" type="number" value="1000" style="width:90px"></label>
       <label>Scale reading (g) <input id="s-gross" type="number" placeholder="none" style="width:110px"></label>
+      <label>State <select id="s-state"><option value="">Let the server pick</option>${simStates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
       <button class="primary" id="s-go">Scan</button>
     </div></div>
     <div class="panel"><h2>Hardware station</h2>
@@ -434,6 +440,7 @@ async function station() {
       tray_uid: uid, detail: known ? known.detail : $('#s-detail').value,
       color_hex: known ? known.color_hex : $('#s-color').value.slice(1),
       nominal_g: known ? known.nominal_g : Number($('#s-nom').value), gross_g: g === '' ? null : Number(g),
+      state_id: $('#s-state').value === '' ? null : Number($('#s-state').value),
     });
     await station();
   });
@@ -441,14 +448,36 @@ async function station() {
 
 // ---------- settings ----------
 async function settings() {
-  const st = await api('GET', 'settings');
-  main.innerHTML = `<div class="panel"><h2>Empty weights</h2>
-    <p class="muted">Remaining filament is the scale reading minus the empty carrier. Weigh an empty reusable spool and an empty refill core on your station and enter them here. A single spool can be given its own value from its detail view.</p>
+  const [st, states] = await Promise.all([api('GET', 'settings'), api('GET', 'states')]);
+  const formSel = v => `<select data-f="form"><option value="spool" ${v === 'spool' ? 'selected' : ''}>Spool</option><option value="refill" ${v === 'refill' ? 'selected' : ''}>Refill</option></select>`;
+  const stateRow = t => `<tr data-state="${t.id || ''}">
+      <td><input data-f="name" value="${esc(t.name)}" maxlength="40" style="width:240px" placeholder="New state"></td><td>${formSel(t.form)}</td>
+      <td><input data-f="tare_g" type="number" min="0" value="${esc(t.tare_g)}" style="width:90px"></td>
+      <td><input data-f="sealed" type="checkbox" ${t.sealed ? 'checked' : ''}></td>
+      <td><button data-save>${t.id ? 'Save' : 'Add'}</button> ${t.id ? '<button class="danger" data-rm>Delete</button>' : ''}</td></tr>`;
+  main.innerHTML = `<div class="panel"><h2>Roll states</h2>
+    <p class="muted">The conditions a roll can be in when it goes on the scale. The station offers them on its knob, and each has its own empty weight: everything on the scale that is not filament (spool or core, bag, desiccant, wrapping). Weigh each one empty on your station. An unopened state counts the roll as full and ignores the scale.</p>
+    <table><thead><tr><th>Name</th><th>Kind</th><th>Empty weight (g)</th><th>Unopened</th><th></th></tr></thead>
+    <tbody>${states.map(stateRow).join('')}${stateRow({ name: '', form: 'spool', tare_g: 250, sealed: false })}</tbody></table></div>
+    <div class="panel"><h2>Empty weights for rolls with no state</h2>
+    <p class="muted">Used only for a roll that has no state set. A single roll can also be given its own empty weight from its detail view.</p>
     <div class="row">
       <label>Empty spool (g) <input id="t-spool" type="number" min="0" value="${st.tare_spool_g}" style="width:110px"></label>
       <label>Empty refill core (g) <input id="t-refill" type="number" min="0" value="${st.tare_refill_g}" style="width:110px"></label>
       <button class="primary" id="t-save">Save</button>
     </div></div>`;
+  main.querySelectorAll('tr[data-state]').forEach(tr => {
+    const id = tr.dataset.state, f = n => tr.querySelector(`[data-f="${n}"]`);
+    tr.querySelector('[data-save]').onclick = guard(async () => {
+      const body = { name: f('name').value, form: f('form').value, tare_g: Number(f('tare_g').value), sealed: f('sealed').checked };
+      await api(id ? 'PUT' : 'POST', 'states' + (id ? '/' + id : ''), body); toast('Saved'); settings();
+    });
+    const rm = tr.querySelector('[data-rm]');
+    if (rm) rm.onclick = guard(async () => {
+      if (!confirm('Delete this state? Rolls in it fall back to the general empty weight until they are next scanned.')) return;
+      await api('DELETE', 'states/' + id); settings();
+    });
+  });
   $('#t-save').onclick = guard(async () => {
     await api('PUT', 'settings', { tare_spool_g: Number($('#t-spool').value), tare_refill_g: Number($('#t-refill').value) });
     toast('Saved');

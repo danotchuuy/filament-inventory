@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 800" width="1160" height="800" font-family="Helvetica, Arial, sans-serif" font-size="14">
+<title>Filament station wiring</title>
+<rect width="1160" height="800" fill="#ffffff"/>
+<text x="580.0" y="34" text-anchor="middle" font-size="20" font-weight="bold" fill="#24292f">Filament station wiring (ESP32-S3-DevKitC-1)</text>
+<rect x="470" y="60" width="220" height="640" rx="8" fill="#f6f8fa" stroke="#24292f" stroke-width="2"/>
+<text x="580.0" y="362" text-anchor="middle" font-size="17" font-weight="bold" fill="#24292f">ESP32-S3</text>
+<text x="580.0" y="380" text-anchor="middle" font-size="12" fill="#57606a">DevKitC-1</text>
+<text x="580.0" y="686" text-anchor="middle" font-size="12" fill="#57606a">powered over USB</text>
+<rect x="60" y="70" width="210" height="224" rx="8" fill="#f6f8fa" stroke="#24292f" stroke-width="2"/>
+<text x="165.0" y="92" text-anchor="middle" font-weight="bold" fill="#24292f">PN532 NFC reader</text>
+<text x="165.0" y="108" text-anchor="middle" font-size="11" fill="#57606a">switches set to I2C</text>
+<text x="260" y="137" text-anchor="end" fill="#24292f">SDA</text>
+<line x1="270" y1="132" x2="470" y2="132" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="270" cy="132" r="4" fill="#1f6feb"/><circle cx="470" cy="132" r="4" fill="#1f6feb"/>
+<text x="480" y="137" fill="#1f6feb" font-weight="bold">GPIO 8</text>
+<text x="260" y="167" text-anchor="end" fill="#24292f">SCL</text>
+<line x1="270" y1="162" x2="470" y2="162" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="270" cy="162" r="4" fill="#1f6feb"/><circle cx="470" cy="162" r="4" fill="#1f6feb"/>
+<text x="480" y="167" fill="#1f6feb" font-weight="bold">GPIO 9</text>
+<text x="260" y="197" text-anchor="end" fill="#24292f">IRQ</text>
+<line x1="270" y1="192" x2="470" y2="192" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="270" cy="192" r="4" fill="#1f6feb"/><circle cx="470" cy="192" r="4" fill="#1f6feb"/>
+<text x="480" y="197" fill="#1f6feb" font-weight="bold">GPIO 6</text>
+<text x="260" y="227" text-anchor="end" fill="#24292f">RSTO</text>
+<line x1="270" y1="222" x2="470" y2="222" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="270" cy="222" r="4" fill="#1f6feb"/><circle cx="470" cy="222" r="4" fill="#1f6feb"/>
+<text x="480" y="227" fill="#1f6feb" font-weight="bold">GPIO 7</text>
+<text x="260" y="257" text-anchor="end" fill="#24292f">VCC</text>
+<line x1="270" y1="252" x2="470" y2="252" stroke="#d1242f" stroke-width="2.5"/>
+<circle cx="270" cy="252" r="4" fill="#d1242f"/><circle cx="470" cy="252" r="4" fill="#d1242f"/>
+<text x="480" y="257" fill="#d1242f" font-weight="bold">3V3</text>
+<text x="260" y="287" text-anchor="end" fill="#24292f">GND</text>
+<line x1="270" y1="282" x2="470" y2="282" stroke="#24292f" stroke-width="2.5"/>
+<circle cx="270" cy="282" r="4" fill="#24292f"/><circle cx="470" cy="282" r="4" fill="#24292f"/>
+<text x="480" y="287" fill="#24292f" font-weight="bold">GND</text>
+<rect x="60" y="330" width="210" height="164" rx="8" fill="#f6f8fa" stroke="#24292f" stroke-width="2"/>
+<text x="165.0" y="352" text-anchor="middle" font-weight="bold" fill="#24292f">HX711 amplifier</text>
+<text x="260" y="397" text-anchor="end" fill="#24292f">DT / DOUT</text>
+<line x1="270" y1="392" x2="470" y2="392" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="270" cy="392" r="4" fill="#1f6feb"/><circle cx="470" cy="392" r="4" fill="#1f6feb"/>
+<text x="480" y="397" fill="#1f6feb" font-weight="bold">GPIO 4</text>
+<text x="260" y="427" text-anchor="end" fill="#24292f">SCK</text>
+<line x1="270" y1="422" x2="470" y2="422" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="270" cy="422" r="4" fill="#1f6feb"/><circle cx="470" cy="422" r="4" fill="#1f6feb"/>
+<text x="480" y="427" fill="#1f6feb" font-weight="bold">GPIO 5</text>
+<text x="260" y="457" text-anchor="end" fill="#24292f">VCC</text>
+<line x1="270" y1="452" x2="470" y2="452" stroke="#d1242f" stroke-width="2.5"/>
+<circle cx="270" cy="452" r="4" fill="#d1242f"/><circle cx="470" cy="452" r="4" fill="#d1242f"/>
+<text x="480" y="457" fill="#d1242f" font-weight="bold">3V3</text>
+<text x="260" y="487" text-anchor="end" fill="#24292f">GND</text>
+<line x1="270" y1="482" x2="470" y2="482" stroke="#24292f" stroke-width="2.5"/>
+<circle cx="270" cy="482" r="4" fill="#24292f"/><circle cx="470" cy="482" r="4" fill="#24292f"/>
+<text x="480" y="487" fill="#24292f" font-weight="bold">GND</text>
+<line x1="165.0" y1="494" x2="165.0" y2="534" stroke="#57606a" stroke-width="2.5" stroke-dasharray="6 4"/>
+<rect x="60" y="534" width="210" height="126" rx="8" fill="#f6f8fa" stroke="#24292f" stroke-width="2"/>
+<text x="165.0" y="556" text-anchor="middle" font-weight="bold" fill="#24292f">5 kg load cell</text>
+<text x="76" y="578" font-size="13" fill="#24292f">red → E+</text>
+<text x="76" y="598" font-size="13" fill="#24292f">black → E−</text>
+<text x="76" y="618" font-size="13" fill="#24292f">white → A−</text>
+<text x="76" y="638" font-size="13" fill="#24292f">green → A+</text>
+<text x="258" y="578" text-anchor="end" font-size="11" fill="#57606a">to the HX711;</text>
+<text x="258" y="594" text-anchor="end" font-size="11" fill="#57606a">colours can vary</text>
+<rect x="890" y="70" width="210" height="284" rx="8" fill="#f6f8fa" stroke="#24292f" stroke-width="2"/>
+<text x="995.0" y="92" text-anchor="middle" font-weight="bold" fill="#24292f">2&#8243; ST7789 display</text>
+<text x="995.0" y="108" text-anchor="middle" font-size="11" fill="#57606a">240 × 320, SPI</text>
+<text x="900" y="137" fill="#24292f">SCL / CLK</text>
+<line x1="690" y1="132" x2="890" y2="132" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="132" r="4" fill="#1f6feb"/><circle cx="690" cy="132" r="4" fill="#1f6feb"/>
+<text x="680" y="137" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 12</text>
+<text x="900" y="167" fill="#24292f">SDA / DIN</text>
+<line x1="690" y1="162" x2="890" y2="162" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="162" r="4" fill="#1f6feb"/><circle cx="690" cy="162" r="4" fill="#1f6feb"/>
+<text x="680" y="167" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 11</text>
+<text x="900" y="197" fill="#24292f">CS</text>
+<line x1="690" y1="192" x2="890" y2="192" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="192" r="4" fill="#1f6feb"/><circle cx="690" cy="192" r="4" fill="#1f6feb"/>
+<text x="680" y="197" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 10</text>
+<text x="900" y="227" fill="#24292f">DC</text>
+<line x1="690" y1="222" x2="890" y2="222" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="222" r="4" fill="#1f6feb"/><circle cx="690" cy="222" r="4" fill="#1f6feb"/>
+<text x="680" y="227" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 13</text>
+<text x="900" y="257" fill="#24292f">RES / RST</text>
+<line x1="690" y1="252" x2="890" y2="252" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="252" r="4" fill="#1f6feb"/><circle cx="690" cy="252" r="4" fill="#1f6feb"/>
+<text x="680" y="257" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 14</text>
+<text x="900" y="287" fill="#24292f">BL</text>
+<line x1="690" y1="282" x2="890" y2="282" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="282" r="4" fill="#1f6feb"/><circle cx="690" cy="282" r="4" fill="#1f6feb"/>
+<text x="680" y="287" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 21</text>
+<text x="900" y="317" fill="#24292f">VCC</text>
+<line x1="690" y1="312" x2="890" y2="312" stroke="#d1242f" stroke-width="2.5"/>
+<circle cx="890" cy="312" r="4" fill="#d1242f"/><circle cx="690" cy="312" r="4" fill="#d1242f"/>
+<text x="680" y="317" text-anchor="end" fill="#d1242f" font-weight="bold">3V3</text>
+<text x="900" y="347" fill="#24292f">GND</text>
+<line x1="690" y1="342" x2="890" y2="342" stroke="#24292f" stroke-width="2.5"/>
+<circle cx="890" cy="342" r="4" fill="#24292f"/><circle cx="690" cy="342" r="4" fill="#24292f"/>
+<text x="680" y="347" text-anchor="end" fill="#24292f" font-weight="bold">GND</text>
+<rect x="890" y="390" width="210" height="194" rx="8" fill="#f6f8fa" stroke="#24292f" stroke-width="2"/>
+<text x="995.0" y="412" text-anchor="middle" font-weight="bold" fill="#24292f">EC11 rotary encoder</text>
+<text x="995.0" y="428" text-anchor="middle" font-size="11" fill="#57606a">bare 5-pin part</text>
+<text x="900" y="457" fill="#24292f">A</text>
+<line x1="690" y1="452" x2="890" y2="452" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="452" r="4" fill="#1f6feb"/><circle cx="690" cy="452" r="4" fill="#1f6feb"/>
+<text x="680" y="457" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 16</text>
+<text x="900" y="487" fill="#24292f">B</text>
+<line x1="690" y1="482" x2="890" y2="482" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="482" r="4" fill="#1f6feb"/><circle cx="690" cy="482" r="4" fill="#1f6feb"/>
+<text x="680" y="487" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 17</text>
+<text x="900" y="517" fill="#24292f">C (common)</text>
+<line x1="690" y1="512" x2="890" y2="512" stroke="#24292f" stroke-width="2.5"/>
+<circle cx="890" cy="512" r="4" fill="#24292f"/><circle cx="690" cy="512" r="4" fill="#24292f"/>
+<text x="680" y="517" text-anchor="end" fill="#24292f" font-weight="bold">GND</text>
+<text x="900" y="547" fill="#24292f">Switch pin 1</text>
+<line x1="690" y1="542" x2="890" y2="542" stroke="#1f6feb" stroke-width="2.5"/>
+<circle cx="890" cy="542" r="4" fill="#1f6feb"/><circle cx="690" cy="542" r="4" fill="#1f6feb"/>
+<text x="680" y="547" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 15</text>
+<text x="900" y="577" fill="#24292f">Switch pin 2</text>
+<line x1="690" y1="572" x2="890" y2="572" stroke="#24292f" stroke-width="2.5"/>
+<circle cx="890" cy="572" r="4" fill="#24292f"/><circle cx="690" cy="572" r="4" fill="#24292f"/>
+<text x="680" y="577" text-anchor="end" fill="#24292f" font-weight="bold">GND</text>
+<text x="890" y="604" font-size="12" fill="#57606a">Seen from the shaft side, pins down:</text>
+<rect x="925" y="616" width="140" height="70" rx="6" fill="#ffffff" stroke="#24292f" stroke-width="1.5"/>
+<circle cx="995" cy="651" r="20" fill="#f6f8fa" stroke="#24292f" stroke-width="1.5"/>
+<line x1="965" y1="686" x2="965" y2="702" stroke="#24292f" stroke-width="3"/><text x="965" y="718" text-anchor="middle" font-size="12" fill="#24292f">A</text>
+<line x1="995" y1="686" x2="995" y2="702" stroke="#24292f" stroke-width="3"/><text x="995" y="718" text-anchor="middle" font-size="12" fill="#24292f">C</text>
+<line x1="1025" y1="686" x2="1025" y2="702" stroke="#24292f" stroke-width="3"/><text x="1025" y="718" text-anchor="middle" font-size="12" fill="#24292f">B</text>
+<line x1="975" y1="616" x2="975" y2="600" stroke="#24292f" stroke-width="3"/>
+<line x1="1015" y1="616" x2="1015" y2="600" stroke="#24292f" stroke-width="3"/>
+<text x="1075" y="610" font-size="12" fill="#24292f">switch</text>
+<line x1="60" y1="748" x2="100" y2="748" stroke="#1f6feb" stroke-width="2.5"/><text x="108" y="753" fill="#24292f">signal</text>
+<line x1="180" y1="748" x2="220" y2="748" stroke="#d1242f" stroke-width="2.5"/><text x="228" y="753" fill="#24292f">3.3 V</text>
+<line x1="290" y1="748" x2="330" y2="748" stroke="#24292f" stroke-width="2.5"/><text x="338" y="753" fill="#24292f">ground</text>
+<text x="420" y="744" font-size="12" fill="#57606a">Every 3V3 line joins at the board's 3V3 pin and every GND line at one of its GND pins.</text>
+<text x="420" y="762" font-size="12" fill="#57606a">No resistors are needed: the firmware turns on the ESP32's pull-ups for the encoder.</text>
+</svg>

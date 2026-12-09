@@ -31,6 +31,9 @@
 #define PIN_TFT_RST 14
 #define PIN_TFT_BL 21
 
-// Push button to GND: short press zeroes the scale, 2 s hold calibrates it.
-// Use 0 instead to try it with the dev board's own BOOT button.
-#define PIN_BUTTON 15
+// Rotary encoder (EC11 type), common pin to GND. Turning it after a scan
+// picks the roll's state; its push switch confirms. With nothing on the
+// platform, a short press zeroes the scale and a 2 s hold calibrates it.
+#define PIN_ENC_A 16  // CLK
+#define PIN_ENC_B 17  // DT
+#define PIN_BUTTON 15 // SW
