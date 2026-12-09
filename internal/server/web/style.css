@@ -10,7 +10,7 @@
 body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 12px 20px;
   background: var(--panel); border-bottom: 1px solid var(--line); }
-h1 { font-size: 18px; margin: 0; }
+h1 { font-size: 18px; margin: 0; display: flex; align-items: center; gap: 8px; }
 h2 { font-size: 16px; margin: 0 0 12px; }
 h3 { font-size: 14px; margin: 16px 0 6px; }
 nav { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -20,6 +20,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 20px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
 .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+textarea { width: 100%; resize: vertical; }
 input, select, button, textarea { font: inherit; color: var(--text); background: var(--panel);
   border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; }
 input[type=color] { padding: 2px; height: 36px; width: 56px; }
@@ -53,4 +54,5 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margi
 dt { color: var(--muted); } dd { margin: 0; }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text);
   color: var(--bg); padding: 8px 16px; border-radius: 6px; display: none; }
+footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 20px 20px; }
 code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }

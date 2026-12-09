@@ -10,6 +10,8 @@ const name = sp => `${esc(sp.detail)} <span class="muted">${esc(sp.color_name)}<
 const grams = sp => sp.remaining_g == null ? '<span class="muted">not weighed</span>' : `${sp.remaining_g} g`;
 const where = sp => sp.location ? esc(sp.location) : '<span class="muted">not placed</span>';
 const when = t => t ? new Date(t).toLocaleString() : '';
+const money = (cents, cur = 'USD') => cents == null ? '' : new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(cents / 100);
+const toCents = v => Math.round(Number(String(v).replace(',', '.')) * 100);
 
 async function api(method, path, body) {
   const r = await fetch('/api/' + path, {
@@ -38,11 +40,11 @@ async function inventory() {
       <label>Search <input id="q" value="${esc(invFilter.q)}" placeholder="material, colour, rack"></label>
       <label>Type <select id="form"><option value="">All</option><option value="spool">Spools</option><option value="refill">Refills</option></select></label>
       <label>Show <select id="arch"><option value="">In stock</option><option value="1">Archived</option></select></label>
-      <span class="muted">${rows.length} of ${spools.length}</span>
+      <span class="muted">${rows.length} of ${spools.length}${rows.some(s => s.value_cents != null) ? ` · ${money(rows.reduce((t, s) => t + (s.value_cents || 0), 0))} of filament left on the rolls with a known cost` : ''}</span>
     </div>
     ${rows.length ? `<table><thead><tr><th>Filament</th><th>Type</th><th class="num">Remaining</th><th>Location</th><th>Last weighed</th></tr></thead>
     <tbody>${rows.map(s => `<tr class="click" data-id="${s.id}">
-      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.form)}</span></td>
+      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span>${s.unscanned ? ' <span class="badge">not scanned</span>' : ''}</td>
       <td class="num">${grams(s)}${s.percent == null ? '' : `<span class="bar"><i style="width:${s.percent}%"></i></span>`}</td>
       <td>${where(s)}</td><td class="muted">${esc(when(s.weighed_at))}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${spools.length ? 'Nothing matches.' : 'No spools yet. Scan one at the station, or try the simulator on the Station tab.'}</div>`}
@@ -56,16 +58,21 @@ async function inventory() {
 
 // ---------- spool detail ----------
 async function spoolDialog(id) {
-  const [{ spool: s, weighings, same_filament }, racks] = await Promise.all([api('GET', 'spools/' + id), api('GET', 'racks')]);
+  const [{ spool: s, weighings, same_filament }, racks, orders] = await Promise.all([api('GET', 'spools/' + id), api('GET', 'racks'), api('GET', 'orders')]);
+  const states = await api('GET', 'states');
+  const pendingOpts = orders.flatMap(o => o.items.filter(i => i.pending > 0 || i.id === s.order_item_id).map(i =>
+    `<option value="${i.id}" ${i.id === s.order_item_id ? 'selected' : ''}>${esc(i.product)} ${esc(i.name)} · ${esc(money(i.unit_cost_cents, o.currency))} · ${esc(o.order_no || o.ordered_at)}</option>`));
   const free = racks.flatMap(r => r.slots.filter(x => !x.spool).map(x =>
     `<option value="${x.id}">${esc(r.name)}${x.side ? ' / Side ' + esc(x.side) : ''} / Row ${x.row} / Slot ${x.slot}</option>`));
   const others = same_filament.filter(o => o.form !== s.form || o.form === 'refill');
   dlg.innerHTML = `
-    <h2>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span>${s.archived ? ' <span class="badge">archived</span>' : ''}</h2>
+    <h2>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span>${s.archived ? ' <span class="badge">archived</span>' : ''}${s.unscanned ? ' <span class="badge">not scanned yet</span>' : ''}</h2>
     <div class="bigloc">${where(s)}</div>
     <dl>
       <dt>Remaining</dt><dd>${grams(s)}${s.percent == null ? '' : ` of ${s.nominal_g} g (${s.percent}%)`}</dd>
-      <dt>Scale reading</dt><dd>${s.gross_g == null ? '—' : s.gross_g + ' g'}, less ${s.tare_g} g empty ${esc(s.form)}${s.tare_override_g == null ? '' : ' (set for this one)'}</dd>
+      <dt>State</dt><dd>${esc(s.state) || '<span class="muted">not set</span>'}${s.sealed ? ' <span class="muted">(unopened, counted as full)</span>' : ''}</dd>
+      <dt>Scale reading</dt><dd>${s.gross_g == null ? '—' : s.gross_g + ' g'}${s.sealed ? '' : `, less ${s.tare_g} g empty weight${s.tare_override_g == null ? '' : ' (set for this one)'}`}</dd>
+      <dt>Cost</dt><dd>${s.cost_cents == null ? '<span class="muted">not known</span>' : `${esc(money(s.cost_cents))} new${s.value_cents == null ? '' : `, ${esc(money(s.value_cents))} of filament left`}`}</dd>
       <dt>Print temps</dt><dd>nozzle ${s.hotend_min_c}–${s.hotend_max_c} °C, bed ${s.bed_temp_c} °C</dd>
       <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h</dd>
       <dt>Made</dt><dd>${esc(s.produced_at) || '—'}</dd>
@@ -75,9 +82,14 @@ async function spoolDialog(id) {
       `<tr><td><span class="badge">${esc(o.form)}</span></td><td class="num">${grams(o)}</td><td>${where(o)}</td></tr>`).join('')}</table>` : ''}
     <h3>Edit</h3>
     <div class="row">
+      <label>State <select id="d-state"><option value="">Not set</option>${states.map(t => `<option value="${t.id}" ${t.id === s.state_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
       <label>Colour name <input id="d-color" value="${esc(s.color_name)}"></label>
       <label>Scale reading (g) <input id="d-gross" type="number" min="0" style="width:110px" value="${s.gross_g ?? ''}"></label>
       <label>Empty weight (g) <input id="d-tare" type="number" min="0" style="width:110px" placeholder="${s.tare_g}" value="${s.tare_override_g ?? ''}"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>Cost when new <input id="d-cost" type="number" min="0" step="0.01" style="width:110px" value="${s.cost_cents == null ? '' : (s.cost_cents / 100).toFixed(2)}"></label>
+      <label>From purchase <select id="d-item"><option value="">None</option>${pendingOpts.join('')}</select></label>
     </div>
     <label style="margin-top:10px">Note <input id="d-note" value="${esc(s.note)}"></label>
     <div class="row" style="margin-top:10px">
@@ -100,6 +112,11 @@ async function spoolDialog(id) {
     const g = $('#d-gross').value, t = $('#d-tare').value;
     if (g !== '' && Number(g) !== s.gross_g) patch.gross_g = Number(g);
     if ((t === '' ? null : Number(t)) !== s.tare_override_g) patch.tare_override_g = t === '' ? null : Number(t);
+    const state = $('#d-state').value === '' ? null : Number($('#d-state').value);
+    if (state !== s.state_id) patch.state_id = state;
+    const item = $('#d-item').value === '' ? null : Number($('#d-item').value), cost = $('#d-cost').value;
+    if (item !== s.order_item_id) patch.order_item_id = item; // linking takes the purchase's cost
+    else if ((cost === '' ? null : toCents(cost)) !== s.cost_cents) patch.cost_cents = cost === '' ? null : toCents(cost);
     await api('PATCH', 'spools/' + id, patch);
     const slot = $('#d-slot').value;
     if (slot) await api('POST', `spools/${id}/move`, slot === 'auto' ? { auto: true } : { slot_id: slot === 'none' ? null : Number(slot) });
@@ -111,7 +128,7 @@ async function spoolDialog(id) {
   });
   $('#d-arch').onclick = guard(async () => { await api('PATCH', 'spools/' + id, { archived: !s.archived }); await done(s.archived ? 'Restored' : 'Archived'); });
   $('#d-del').onclick = guard(async () => {
-    if (!confirm('Delete this spool and its weigh history? Scanning it again will register it as new.')) return;
+    if (!confirm(s.unscanned ? 'Remove this roll from the rack? It goes back to the waiting list on the Purchases page.' : 'Delete this spool and its weigh history? Scanning it again will register it as new.')) return;
     await api('DELETE', 'spools/' + id); await done('Deleted');
   });
   if (!dlg.open) dlg.showModal();
@@ -156,13 +173,226 @@ async function find() {
   if (findState.grams) go();
 }
 
+// ---------- check a MakerWorld model ----------
+let modelState = { url: '', profiles: null, data: null };
+const hexSw = hex => `<span class="sw" style="background:${css(hex)}"></span>`;
+const kitName = k => `${k.product} ${k.name}${k.color_code ? ` (${k.color_code})` : ''}`;
+const link = (url, text) => /^https:\/\//.test(url || '') ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
+const rollsFor = g => { const n = Math.ceil(g / 1000); return `${n} × 1 kg roll${n > 1 ? 's' : ''}`; };
+async function loadModel() {
+  let path = 'makerworld?url=' + encodeURIComponent(modelState.url);
+  if (modelState.profiles) path += '&profiles=' + modelState.profiles.join(',');
+  modelState.data = await api('GET', path);
+  modelState.profiles = modelState.data.profiles.filter(p => p.selected).map(p => p.id);
+}
+function modelResult(d) {
+  const label = {
+    yes: ['yes', 'In stock'], refill: ['mid', 'In stock as a refill: load it first'], split: ['mid', 'Only across several rolls'],
+    short: ['no', 'Not enough'], unweighed: ['mid', 'In stock, not weighed'], missing: ['no', 'Not in stock'], incoming: ['mid', 'On order'],
+  };
+  const reqRow = r => {
+    const m = r.matches[0], [cls, text] = label[r.status];
+    const detail = !m ? `Nothing within reach of this colour in ${esc(r.type)}`
+      : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness === 'exact' ? 'the kit filament' : m.closeness + ' colour'}</span><br>` +
+        (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left)</span>`
+          : `<span class="muted">${m.have_g} g weighed across ${m.rolls.length} roll${m.rolls.length > 1 ? 's' : ''}</span>`);
+    const inc = r.incoming.map(i => `<div class="muted" style="margin-top:4px">${i.exact ? 'On order' : 'Possibly on order'}: ${i.rolls} × ${esc(i.product)} ${esc(i.name)}${i.color_code ? ` (${esc(i.color_code)})` : ''}, ${esc(i.order_no || 'order')} ${esc(i.ordered_at)}</div>`).join('');
+    const more = r.matches.slice(1, 4).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} (${o.have_g} g)`).join(' &nbsp; ');
+    const calls = r.kit ? `${link(r.kit.url, kitName(r.kit))} <span class="muted">${esc(r.kit.code)} · #${esc(r.color_hex)}</span>`
+      : `${esc(r.type)} <span class="muted">${esc(r.color_name)} #${esc(r.color_hex)}</span>`;
+    return `<tr><td>${hexSw(r.color_hex)}${calls}</td>
+      <td class="num">${r.grams} g</td><td class="verdict ${cls}" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
+      <td>${detail}${inc}${more ? `<div class="muted" style="margin-top:4px">Also: ${more}</div>` : ''}</td></tr>`;
+  };
+  const order = d.requirements.filter(r => r.short_g > 0);
+  const extraOrder = d.kit_extras.filter(k => !k.rolls.length && !k.incoming_rolls);
+  const orderText = order.map(r => `${r.kit ? `${kitName(r.kit)} [${r.kit.code}]` : `${r.type} ${r.color_name} (#${r.color_hex})`}: ${r.short_g} g needed, ${rollsFor(r.short_g)}`)
+    .concat(extraOrder.map(k => `${kitName(k)} [${k.code}]: amount not known`)).join('\n');
+  const extras = d.kit_extras.length ? `<h3>Kit filaments not tied to a colour above</h3>
+    <table>${d.kit_extras.map(k => `<tr><td>${link(k.url, kitName(k))} <span class="muted">${esc(k.code)}</span></td>
+      <td>${k.rolls.length ? `In stock: ${k.have_g} g weighed, ${k.rolls.map(where).join('; ')}` : k.incoming_rolls ? '' : '<span class="verdict no" style="font-size:14px">Not in stock</span>'}
+        ${k.incoming_rolls ? `<span class="verdict mid" style="font-size:14px">On order: ${k.incoming_rolls} roll${k.incoming_rolls > 1 ? 's' : ''}</span>` : ''}</td></tr>`).join('')}</table>
+    <p class="muted">The selected profiles list more or fewer colours than the kit, so the amount needed of these is not known.</p>` : '';
+  return `<div class="panel"><h2>${link(d.design.url, d.design.title)}</h2>
+    ${d.kit ? `<p>Ready-to-build kit: ${link(d.kit.url, d.kit.title)} <span class="muted">${esc(d.kit.sku)}</span></p>` : ''}
+    <h3>Print profiles to include</h3>
+    ${d.profiles.map(p => `<label style="display:block;color:var(--text);font-size:14px"><input type="checkbox" class="m-prof" value="${p.id}" ${p.selected ? 'checked' : ''}>
+      ${esc(p.title)} <span class="muted">${esc(p.printer)} · ${Math.round(p.weight_g)} g · ${p.filaments.length} filament${p.filaments.length === 1 ? '' : 's'}</span></label>`).join('')}
+    </div>
+    <div class="panel"><h2>Filament needed</h2>
+    ${d.requirements.length ? `<table><thead><tr><th>Model calls for</th><th class="num">Needed</th><th>Stock</th><th>Best match</th></tr></thead>
+      <tbody>${d.requirements.map(reqRow).join('')}</tbody></table>` : '<div class="empty">Select at least one profile.</div>'}
+    ${extras}
+    <p class="muted">${d.requirements.some(r => r.kit)
+      ? 'Named filaments come from the model\'s kit list and are matched to stock by the code on the spool\'s tag. Each is tied to a sliced colour by tag colour or by its name, so check the swatch beside it makes sense.'
+      : 'Colours are the ones the designer sliced with, so stock is matched by nearness. Check the swatches before trusting a match.'}</p></div>
+    ${d.requirements.length ? `<div class="panel"><h2>To order</h2>${order.length + extraOrder.length
+      ? `<pre id="m-order" style="white-space:pre-wrap;margin:0 0 10px">${esc(orderText)}</pre><button id="m-copy">Copy list</button>`
+      : `<div class="verdict yes">Nothing. ${d.requirements.some(r => r.status === 'incoming') ? 'Stock and rolls already on order cover every filament.' : 'Stock covers every filament.'}</div>`}</div>` : ''}`;
+}
+async function model() {
+  main.innerHTML = `<div class="panel"><h2>Check a MakerWorld model</h2>
+    <div class="row"><label style="flex:1;min-width:260px">Model link <input id="m-url" value="${esc(modelState.url)}" placeholder="https://makerworld.com/en/models/..."></label>
+    <button class="primary" id="m-go">Check</button></div></div><div id="m-out"></div>`;
+  const show = () => {
+    const d = modelState.data;
+    if (!d) return;
+    $('#m-out').innerHTML = modelResult(d);
+    main.querySelectorAll('.m-prof').forEach(c => c.onchange = guard(async () => {
+      modelState.profiles = [...main.querySelectorAll('.m-prof:checked')].map(x => Number(x.value));
+      await loadModel(); show();
+    }));
+    const copy = $('#m-copy');
+    if (copy) copy.onclick = guard(async () => { await navigator.clipboard.writeText($('#m-order').textContent); toast('Copied'); });
+  };
+  const go = guard(async () => {
+    const url = $('#m-url').value.trim();
+    if (!url) return toast('Paste a MakerWorld model link');
+    modelState = { url, profiles: null, data: null };
+    $('#m-out').innerHTML = '<div class="panel empty">Asking MakerWorld…</div>';
+    try { await loadModel(); } catch (e) { $('#m-out').innerHTML = `<div class="panel empty">${esc(e.message)}</div>`; return; }
+    show();
+  });
+  $('#m-go').onclick = go;
+  $('#m-url').onkeydown = e => { if (e.key === 'Enter') go(); };
+  show();
+}
+
+// ---------- purchases ----------
+const blankItem = () => ({ product: '', name: '', color_code: '', code: '', form: '', nominal_g: 1000, qty: 1, cost: '' });
+let draft = { vendor: 'Bambu Lab', order_no: '', ordered_at: '', currency: 'USD', items: [blankItem()], text: '', invoice_id: null };
+async function purchases() {
+  const orders = await api('GET', 'orders');
+  const pending = orders.flatMap(o => o.items.filter(i => i.pending > 0).map(i => ({ ...i, o })));
+  const itemName = i => `${esc(i.product)} ${esc(i.name)}${i.color_code ? ` <span class="muted">(${esc(i.color_code)})</span>` : ''}`;
+  const formOpt = v => ['', 'refill', 'spool'].map(f => `<option value="${f}" ${f === v ? 'selected' : ''}>${f || 'not stated'}</option>`).join('');
+  main.innerHTML = `<div class="panel"><h2>Waiting to be scanned</h2>
+    ${pending.length ? `<table><thead><tr><th>Filament</th><th>Tag code</th><th>Type</th><th class="num">Each</th><th class="num">Waiting</th><th>Order</th><th></th></tr></thead>
+      <tbody>${pending.map(i => `<tr><td>${itemName(i)}</td>
+        <td>${i.code ? esc(i.code) : `<button data-code="${i.id}">Set code</button>`}</td><td>${esc(i.form) || '<span class="muted">not stated</span>'}</td>
+        <td class="num">${esc(money(i.unit_cost_cents, i.o.currency))}</td><td class="num">${i.pending} of ${i.qty}</td>
+        <td class="muted">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
+        <td><button data-place="${i.id}" title="Put one of these in a rack without scanning it">Place</button>
+          <button data-drop="${i.id}" data-recv="${i.received}" title="Stop waiting for the rest of this item">Not coming</button></td></tr>`).join('')}</tbody></table>
+      <p class="muted">Scanning a new spool at the station takes the oldest waiting roll with the same tag code off this list and gives the spool its cost. Rolls without a code are matched on the product name when only one colour of it is waiting; otherwise link them from the spool's detail view. A roll whose tag cannot be read through its wrapping can be put in a rack with Place; it joins the inventory as unopened and takes on its tag the first time that is scanned.</p>`
+      : '<div class="empty">Nothing is waiting. Add an order below when you buy filament.</div>'}</div>
+
+    <div class="panel"><h2>Add an order</h2>
+    <div class="row" style="margin-bottom:12px"><label>Upload a Bambu Lab invoice (PDF) <input id="p-file" type="file" accept="application/pdf,.pdf"></label>
+      ${draft.invoice_id ? `<span class="muted">Invoice attached. <a href="/api/invoices/${draft.invoice_id}" target="_blank" rel="noopener">View PDF</a></span>` : ''}</div>
+    <label>Or paste the invoice text here <textarea id="p-text" rows="4" placeholder="Copy the text of the invoice PDF, order e-mail or order page and paste it here">${esc(draft.text)}</textarea></label>
+    <div class="row" style="margin:8px 0 14px"><button id="p-parse">Read items from text</button><span class="muted">Check what it found before saving; the reader is a best effort.</span></div>
+    ${(draft.notes || []).map(n => `<p class="muted">${esc(n)}</p>`).join('')}
+    <div class="row">
+      <label>Vendor <input id="p-vendor" value="${esc(draft.vendor)}" style="width:140px"></label>
+      <label>Order number <input id="p-no" value="${esc(draft.order_no)}" style="width:170px"></label>
+      <label>Date <input id="p-date" type="date" value="${esc(draft.ordered_at)}"></label>
+      <label>Currency <input id="p-cur" value="${esc(draft.currency)}" style="width:70px" maxlength="3"></label>
+    </div>
+    <table style="margin-top:10px"><thead><tr><th>Product</th><th>Colour name</th><th>Colour code</th><th>Tag code</th><th>Type</th><th>Grams</th><th>Qty</th><th>Price each</th><th></th></tr></thead>
+    <tbody>${draft.items.map((it, n) => `<tr data-n="${n}">
+      <td><input data-f="product" value="${esc(it.product)}" placeholder="PLA Basic" style="width:120px"></td>
+      <td><input data-f="name" value="${esc(it.name)}" placeholder="Black" style="width:150px"></td>
+      <td><input data-f="color_code" value="${esc(it.color_code)}" placeholder="10101" style="width:80px"></td>
+      <td><input data-f="code" value="${esc(it.code)}" placeholder="A00-K0" style="width:80px"></td>
+      <td><select data-f="form">${formOpt(it.form)}</select></td>
+      <td><input data-f="nominal_g" type="number" min="0" value="${esc(it.nominal_g)}" style="width:80px"></td>
+      <td><input data-f="qty" type="number" min="1" value="${esc(it.qty)}" style="width:64px"></td>
+      <td><input data-f="cost" type="number" min="0" step="0.01" value="${esc(it.cost)}" style="width:90px"></td>
+      <td><button data-rm="${n}" title="Remove this line">✕</button></td></tr>`).join('')}</tbody></table>
+    <div class="row" style="margin-top:10px"><button id="p-add">Add a line</button><button class="primary" id="p-save">Save order</button></div>
+    <p class="muted">The tag code (like A00-K0) is what lets a scan find its purchase. It is the start of the store SKU and is shown in a spool's detail view under Tag.</p></div>
+
+    <div class="panel"><h2>Orders</h2>
+    ${orders.length ? orders.map(o => `<h3>${esc(o.vendor)} ${esc(o.order_no)} <span class="muted">${esc(o.ordered_at)} · ${esc(money(o.items.reduce((t, i) => t + i.unit_cost_cents * i.qty, 0), o.currency))}</span>
+      ${o.invoice_id ? `<a href="/api/invoices/${o.invoice_id}" target="_blank" rel="noopener" style="font-weight:400">invoice PDF</a>` : ''}
+      <button class="danger" data-delorder="${o.id}" style="float:right">Delete</button></h3>
+      <table>${o.items.map(i => `<tr><td>${itemName(i)}</td><td class="muted">${esc(i.code)}</td><td class="num">${i.qty} × ${esc(money(i.unit_cost_cents, o.currency))}</td>
+        <td class="num">${i.received} received${i.pending ? `, ${i.pending} waiting` : ''}</td></tr>`).join('')}</table>`).join('')
+      : '<div class="empty">No orders yet.</div>'}</div>`;
+
+  const sync = () => {
+    Object.assign(draft, { text: $('#p-text').value, vendor: $('#p-vendor').value, order_no: $('#p-no').value, ordered_at: $('#p-date').value, currency: $('#p-cur').value });
+    main.querySelectorAll('tr[data-n]').forEach(tr => tr.querySelectorAll('[data-f]').forEach(el => { draft.items[tr.dataset.n][el.dataset.f] = el.value; }));
+  };
+  $('#p-add').onclick = () => { sync(); draft.items.push(blankItem()); purchases(); };
+  main.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { sync(); draft.items.splice(Number(b.dataset.rm), 1); if (!draft.items.length) draft.items.push(blankItem()); purchases(); });
+  const fill = o => {
+    if (o.items.length) draft.items = o.items.map(i => ({ ...i, cost: i.unit_cost_cents ? (i.unit_cost_cents / 100).toFixed(2) : '' }));
+    if (o.order_no) draft.order_no = o.order_no;
+    if (o.ordered_at) draft.ordered_at = o.ordered_at;
+    if (o.vendor) draft.vendor = o.vendor;
+    if (o.currency) draft.currency = o.currency;
+    draft.notes = [o.warning, o.skipped && o.skipped.length ? 'Left out because they are not filament: ' + o.skipped.join(', ') + '.' : ''].filter(Boolean);
+    toast(o.items.length ? `Found ${o.items.length} filament line${o.items.length === 1 ? '' : 's'}. Check them before saving.` : 'No filament lines recognised. The text read from the PDF is shown; add the items by hand.');
+    purchases();
+  };
+  $('#p-parse').onclick = guard(async () => { sync(); fill(await api('POST', 'orders/parse', { text: draft.text })); });
+  $('#p-file').onchange = guard(async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    sync();
+    const r = await fetch('/api/invoices?name=' + encodeURIComponent(file.name), { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
+    const data = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(data?.error || r.statusText);
+    draft.invoice_id = data.invoice_id; draft.text = data.text;
+    fill(data.order);
+  });
+  $('#p-save').onclick = guard(async () => {
+    sync();
+    const items = draft.items.filter(i => i.product.trim() || i.name.trim()).map(i => ({
+      product: i.product, name: i.name, color_code: i.color_code, code: i.code, form: i.form, sku: i.sku || '',
+      nominal_g: Number(i.nominal_g) || 1000, qty: Number(i.qty) || 1, unit_cost_cents: i.cost === '' ? 0 : toCents(i.cost),
+    }));
+    if (!items.length) return toast('Add at least one line');
+    await api('POST', 'orders', { vendor: draft.vendor, order_no: draft.order_no, ordered_at: draft.ordered_at, currency: draft.currency, invoice_id: draft.invoice_id, items });
+    draft = { vendor: draft.vendor, order_no: '', ordered_at: '', currency: draft.currency, items: [blankItem()], text: '', invoice_id: null };
+    toast('Order saved'); purchases();
+  });
+  main.querySelectorAll('[data-delorder]').forEach(b => b.onclick = guard(async () => {
+    if (!confirm('Delete this order? Rolls still waiting from it leave the list. Spools already received keep their cost.')) return;
+    await api('DELETE', 'orders/' + b.dataset.delorder); purchases();
+  }));
+  main.querySelectorAll('[data-drop]').forEach(b => b.onclick = guard(async () => {
+    await api('PATCH', 'order-items/' + b.dataset.drop, { qty: Number(b.dataset.recv) }); purchases();
+  }));
+  main.querySelectorAll('[data-place]').forEach(b => b.onclick = guard(async () => {
+    const it = pending.find(i => i.id === Number(b.dataset.place));
+    const free = (await api('GET', 'racks')).flatMap(r => r.slots.filter(x => !x.spool).map(x =>
+      `<option value="${x.id}">${esc(r.name)}${x.side ? ' / Side ' + esc(x.side) : ''} / Row ${x.row} / Slot ${x.slot}</option>`));
+    dlg.innerHTML = `<h2>Place without scanning</h2>
+      <p>${itemName(it)}</p>
+      <p class="muted">Use this for a roll the reader cannot see through its wrapping. It goes into the inventory as unopened and full. Scan it once it is open and it keeps this place.</p>
+      <div class="row">
+        ${it.form ? '' : '<label>Kind <select id="pl-form"><option value="spool">Spool</option><option value="refill">Refill</option></select></label>'}
+        <label>Slot <select id="pl-slot"><option value="">First free slot for its kind</option>${free.join('')}</select></label>
+      </div>
+      <div class="row" style="margin-top:14px"><button class="primary" id="pl-go">Place</button><button id="pl-cancel">Cancel</button></div>`;
+    $('#pl-cancel').onclick = () => dlg.close();
+    $('#pl-go').onclick = guard(async () => {
+      const body = { form: it.form || $('#pl-form').value };
+      if ($('#pl-slot').value) body.slot_id = Number($('#pl-slot').value);
+      const sp = await api('POST', `order-items/${it.id}/place`, body);
+      dlg.close(); toast('Put it in ' + sp.location); purchases();
+    });
+    dlg.showModal();
+  }));
+  main.querySelectorAll('[data-code]').forEach(b => b.onclick = guard(async () => {
+    const code = prompt('Tag code for this filament, like A00-K0:');
+    if (code) { await api('PATCH', 'order-items/' + b.dataset.code, { code }); purchases(); }
+  }));
+}
+
 // ---------- racks ----------
+const kindOpts = sel => [['spool', 'Spools'], ['refill', 'Refills'], ['any', 'Spools and refills']]
+  .map(([v, t]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${t}</option>`).join('');
 async function racks() {
   const list = await api('GET', 'racks');
   main.innerHTML = list.map(r => {
     const used = r.slots.filter(s => s.spool).length;
     return `<div class="panel"><div class="row" style="justify-content:space-between">
-      <h2>${esc(r.name)} <span class="badge">${esc(r.kind)}s</span> <span class="muted">${used} of ${r.slots.length} used</span></h2>
+      <h2>${esc(r.name)} <span class="muted">${used} of ${r.slots.length} used</span></h2>
+      <label>Holds <select data-kind="${r.id}">${kindOpts(r.kind)}</select></label>
       <button class="danger" data-del="${r.id}" data-name="${esc(r.name)}" data-used="${used}">Delete rack</button></div>
       ${r.sides.map((side, si) => `${side ? `<h3>Side ${esc(side)}</h3>` : ''}
         <div class="grid" style="grid-template-columns:repeat(${r.slots_per_row}, minmax(44px, 1fr))">
@@ -171,10 +401,10 @@ async function racks() {
           : `<div class="cell" title="Row ${s.row}, slot ${s.slot}: free">${s.row}-${s.slot}</div>`).join('')}
         </div>`).join('')}</div>`;
   }).join('') + `<div class="panel"><h2>Add a rack</h2>
-    <p class="muted">Cells are labelled row-slot. New spools take the first free slot, in the order racks were added.</p>
+    <p class="muted">Cells are labelled row-slot. A new roll takes the first free slot in a rack that holds its kind, in the order racks were added.</p>
     <div class="row">
       <label>Name <input id="r-name" placeholder="Rack 1"></label>
-      <label>Holds <select id="r-kind"><option value="spool">Spools</option><option value="refill">Refills</option></select></label>
+      <label>Holds <select id="r-kind">${kindOpts('spool')}</select></label>
       <label>Sides <input id="r-sides" placeholder="A, B" style="width:110px" title="Comma separated. Leave blank for a one-sided rack."></label>
       <label>Rows <input id="r-rows" type="number" min="1" max="50" value="3" style="width:80px"></label>
       <label>Slots per row <input id="r-cols" type="number" min="1" max="50" value="6" style="width:80px"></label>
@@ -187,6 +417,9 @@ async function racks() {
     });
     toast('Rack added'); racks();
   });
+  main.querySelectorAll('[data-kind]').forEach(sel => sel.onchange = guard(async () => {
+    await api('PATCH', 'racks/' + sel.dataset.kind, { kind: sel.value }); toast('Saved. Rolls already in the rack stay where they are.'); racks();
+  }));
   main.querySelectorAll('[data-del]').forEach(b => b.onclick = guard(async () => {
     const n = Number(b.dataset.used);
     if (!confirm(`Delete ${b.dataset.name}?` + (n ? ` The ${n} spool(s) in it stay in the inventory but lose their place.` : ''))) return;
@@ -201,10 +434,10 @@ function scanCard(r) {
   const s = r.spool;
   return `<div>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span></div>
     <div class="bigloc">${r.location ? esc(r.location) : 'No free slot'}</div>
-    <div>${grams(s)} · <span class="muted">${esc(r.message)} · ${esc(when(r.at))}</span></div>`;
+    <div>${grams(s)} · ${esc(s.state)} · <span class="muted">${esc(r.message)} · ${esc(when(r.at))}</span></div>`;
 }
 async function station() {
-  const spools = await api('GET', 'spools');
+  const [spools, simStates] = await Promise.all([api('GET', 'spools'), api('GET', 'states')]);
   main.innerHTML = `<div class="panel"><h2>Last scan</h2><div id="s-last"></div></div>
     <div class="panel"><h2>Simulate a scan</h2>
     <p class="muted">Runs the same path as the hardware, so you can try the flow without it. Simulated spools are real inventory entries; delete them when done.</p>
@@ -214,6 +447,8 @@ async function station() {
       <label>Colour <input id="s-color" type="color" value="#00ae42"></label>
       <label>Nominal (g) <input id="s-nom" type="number" value="1000" style="width:90px"></label>
       <label>Scale reading (g) <input id="s-gross" type="number" placeholder="none" style="width:110px"></label>
+      <label>State <select id="s-state"><option value="">Let the server pick</option>${simStates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
+      <label>Station mode <select id="s-mode"><option value="">Normal</option><option value="receive">Receive shipment</option></select></label>
       <button class="primary" id="s-go">Scan</button>
     </div></div>
     <div class="panel"><h2>Hardware station</h2>
@@ -228,6 +463,7 @@ async function station() {
       tray_uid: uid, detail: known ? known.detail : $('#s-detail').value,
       color_hex: known ? known.color_hex : $('#s-color').value.slice(1),
       nominal_g: known ? known.nominal_g : Number($('#s-nom').value), gross_g: g === '' ? null : Number(g),
+      state_id: $('#s-state').value === '' ? null : Number($('#s-state').value), mode: $('#s-mode').value,
     });
     await station();
   });
@@ -235,25 +471,49 @@ async function station() {
 
 // ---------- settings ----------
 async function settings() {
-  const st = await api('GET', 'settings');
-  main.innerHTML = `<div class="panel"><h2>Empty weights</h2>
-    <p class="muted">Remaining filament is the scale reading minus the empty carrier. Weigh an empty reusable spool and an empty refill core on your station and enter them here. A single spool can be given its own value from its detail view.</p>
+  const [st, states] = await Promise.all([api('GET', 'settings'), api('GET', 'states')]);
+  const formSel = v => `<select data-f="form"><option value="spool" ${v === 'spool' ? 'selected' : ''}>Spool</option><option value="refill" ${v === 'refill' ? 'selected' : ''}>Refill</option></select>`;
+  const stateRow = t => `<tr data-state="${t.id || ''}">
+      <td><input data-f="name" value="${esc(t.name)}" maxlength="40" style="width:240px" placeholder="New state"></td><td>${formSel(t.form)}</td>
+      <td><input data-f="tare_g" type="number" min="0" value="${esc(t.tare_g)}" style="width:90px"></td>
+      <td><input data-f="sealed" type="checkbox" ${t.sealed ? 'checked' : ''}></td>
+      <td><input data-f="used" type="checkbox" ${t.used ? 'checked' : ''}></td>
+      <td><button data-save>${t.id ? 'Save' : 'Add'}</button> ${t.id ? '<button class="danger" data-rm>Delete</button>' : ''}</td></tr>`;
+  main.innerHTML = `<div class="panel"><h2>Roll states</h2>
+    <p class="muted">The conditions a roll can be in when it goes on the scale. The station offers them on its knob, and each has its own empty weight: everything on the scale that is not filament (spool or core, bag, desiccant, wrapping). Weigh each one empty on your station. An unopened state counts the roll as full and ignores the scale. A roll that comes back from the printer lighter than before is moved to the first part-used state in the list; a roll received in a shipment gets the first unopened state for its kind.</p>
+    <table><thead><tr><th>Name</th><th>Kind</th><th>Empty weight (g)</th><th>Unopened</th><th>Part-used</th><th></th></tr></thead>
+    <tbody>${states.map(stateRow).join('')}${stateRow({ name: '', form: 'spool', tare_g: 250, sealed: false })}</tbody></table></div>
+    <div class="panel"><h2>Empty weights for rolls with no state</h2>
+    <p class="muted">Used only for a roll that has no state set. A single roll can also be given its own empty weight from its detail view.</p>
     <div class="row">
       <label>Empty spool (g) <input id="t-spool" type="number" min="0" value="${st.tare_spool_g}" style="width:110px"></label>
       <label>Empty refill core (g) <input id="t-refill" type="number" min="0" value="${st.tare_refill_g}" style="width:110px"></label>
       <button class="primary" id="t-save">Save</button>
     </div></div>`;
+  main.querySelectorAll('tr[data-state]').forEach(tr => {
+    const id = tr.dataset.state, f = n => tr.querySelector(`[data-f="${n}"]`);
+    tr.querySelector('[data-save]').onclick = guard(async () => {
+      const body = { name: f('name').value, form: f('form').value, tare_g: Number(f('tare_g').value), sealed: f('sealed').checked, used: f('used').checked };
+      await api(id ? 'PUT' : 'POST', 'states' + (id ? '/' + id : ''), body); toast('Saved'); settings();
+    });
+    const rm = tr.querySelector('[data-rm]');
+    if (rm) rm.onclick = guard(async () => {
+      if (!confirm('Delete this state? Rolls in it fall back to the general empty weight until they are next scanned.')) return;
+      await api('DELETE', 'states/' + id); settings();
+    });
+  });
   $('#t-save').onclick = guard(async () => {
     await api('PUT', 'settings', { tare_spool_g: Number($('#t-spool').value), tare_refill_g: Number($('#t-refill').value) });
     toast('Saved');
   });
 }
 
-const pages = { inventory, find, racks, station, settings };
+const pages = { inventory, find, model, purchases, racks, station, settings };
 async function route() {
   const page = pages[location.hash.slice(1)] ? location.hash.slice(1) : 'inventory';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + page));
   try { await pages[page](); } catch (e) { main.innerHTML = `<div class="panel empty">${esc(e.message)}</div>`; }
 }
+api('GET', 'version').then(v => { $('#foot').textContent = 'filament-inventory ' + v.version; }).catch(() => { });
 addEventListener('hashchange', route);
 route();

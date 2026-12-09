@@ -3,10 +3,18 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /filament-inventory ./cmd/filament-inventory
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /filament-inventory ./cmd/filament-inventory
 
 FROM alpine:3.22
-RUN adduser -D -u 1000 app && mkdir /data && chown app /data
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="filament-inventory" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="https://github.com/danotchuuy/filament-inventory"
+# poppler-utils provides pdftotext, used to read uploaded invoice PDFs.
+RUN apk add --no-cache poppler-utils && adduser -D -u 1000 app && mkdir /data && chown app /data
 USER app
 COPY --from=build /filament-inventory /usr/local/bin/filament-inventory
 ENV ADDR=:8080 DB_PATH=/data/filament.db
