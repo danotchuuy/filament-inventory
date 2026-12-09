@@ -16,11 +16,12 @@ type State struct {
 	Form   string `json:"form"`   // spool | refill
 	TareG  int    `json:"tare_g"` // everything on the scale that is not filament
 	Sealed bool   `json:"sealed"` // unopened: holds its full nominal weight whatever the scale says
+	Used   bool   `json:"used"`   // part-used: what a roll coming back from the printer is in
 	Sort   int    `json:"sort"`
 }
 
 func (s *Store) States() ([]State, error) {
-	rows, err := s.db.Query(`SELECT id, name, form, tare_g, sealed, sort FROM states ORDER BY sort, id`)
+	rows, err := s.db.Query(`SELECT id, name, form, tare_g, sealed, used, sort FROM states ORDER BY sort, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -28,7 +29,7 @@ func (s *Store) States() ([]State, error) {
 	out := []State{}
 	for rows.Next() {
 		var st State
-		if err := rows.Scan(&st.ID, &st.Name, &st.Form, &st.TareG, &st.Sealed, &st.Sort); err != nil {
+		if err := rows.Scan(&st.ID, &st.Name, &st.Form, &st.TareG, &st.Sealed, &st.Used, &st.Sort); err != nil {
 			return nil, err
 		}
 		out = append(out, st)
@@ -52,12 +53,12 @@ func (s *Store) seedStates() error {
 		{Name: "New refill, wrapped", Form: "refill", TareG: st.TareRefillG, Sealed: true},
 		{Name: "New spool, unwrapped", Form: "spool", TareG: st.TareSpoolG},
 		{Name: "New refill, unwrapped", Form: "refill", TareG: st.TareRefillG},
-		{Name: "Partial spool, aftermarket bag", Form: "spool", TareG: st.TareSpoolG},
-		{Name: "Partial spool, no cover", Form: "spool", TareG: st.TareSpoolG},
+		{Name: "Partial spool, no cover", Form: "spool", TareG: st.TareSpoolG, Used: true},
+		{Name: "Partial spool, aftermarket bag", Form: "spool", TareG: st.TareSpoolG, Used: true},
 	}
 	for i, d := range defaults {
-		if _, err := s.db.Exec(`INSERT INTO states(name, form, tare_g, sealed, sort) VALUES(?,?,?,?,?)`,
-			d.Name, d.Form, d.TareG, d.Sealed, (i+1)*10); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO states(name, form, tare_g, sealed, used, sort) VALUES(?,?,?,?,?,?)`,
+			d.Name, d.Form, d.TareG, d.Sealed, d.Used, (i+1)*10); err != nil {
 			return err
 		}
 	}
@@ -88,6 +89,26 @@ func defaultState(states []State, form string, fromOrder bool) *State {
 		return open
 	}
 	return sealed
+}
+
+// usedState is the state a roll is put in when it comes back from the
+// printer: the first part-used one. A printed roll is on a spool, so spool
+// states are preferred.
+func usedState(states []State) *State {
+	var any *State
+	for i := range states {
+		st := &states[i]
+		if !st.Used {
+			continue
+		}
+		if st.Form == "spool" {
+			return st
+		}
+		if any == nil {
+			any = st
+		}
+	}
+	return any
 }
 
 // setState puts a spool in a state. The state decides whether it is a
@@ -130,6 +151,8 @@ func validState(w http.ResponseWriter, st *State) bool {
 		fail(w, http.StatusBadRequest, "a state needs a name of at most 40 characters")
 	case st.Form != "spool" && st.Form != "refill":
 		fail(w, http.StatusBadRequest, "form must be spool or refill")
+	case st.Sealed && st.Used:
+		fail(w, http.StatusBadRequest, "a state cannot be both unopened and part-used")
 	case st.TareG < 0 || st.TareG > 5000:
 		fail(w, http.StatusBadRequest, "empty weight must be 0-5000 g")
 	default:
@@ -143,8 +166,8 @@ func (s *Server) handleAddState(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &st) || !validState(w, &st) {
 		return
 	}
-	if err := s.store.Exec(`INSERT INTO states(name, form, tare_g, sealed, sort)
-		VALUES(?,?,?,?, (SELECT COALESCE(MAX(sort), 0) + 10 FROM states))`, st.Name, st.Form, st.TareG, st.Sealed); err != nil {
+	if err := s.store.Exec(`INSERT INTO states(name, form, tare_g, sealed, used, sort)
+		VALUES(?,?,?,?,?, (SELECT COALESCE(MAX(sort), 0) + 10 FROM states))`, st.Name, st.Form, st.TareG, st.Sealed, st.Used); err != nil {
 		failErr(w, err)
 		return
 	}
@@ -158,7 +181,7 @@ func (s *Server) handlePutState(w http.ResponseWriter, r *http.Request) {
 	}
 	// Rolls in this state follow it if it changes between spool and refill.
 	err := errors.Join(
-		s.store.Exec(`UPDATE states SET name = ?, form = ?, tare_g = ?, sealed = ? WHERE id = ?`, st.Name, st.Form, st.TareG, st.Sealed, pathID(r)),
+		s.store.Exec(`UPDATE states SET name = ?, form = ?, tare_g = ?, sealed = ?, used = ? WHERE id = ?`, st.Name, st.Form, st.TareG, st.Sealed, st.Used, pathID(r)),
 		s.store.Exec(`UPDATE spools SET form = ? WHERE state_id = ?`, st.Form, pathID(r)))
 	if err != nil {
 		failErr(w, err)

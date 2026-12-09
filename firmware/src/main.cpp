@@ -4,6 +4,9 @@
 // it, both go to the inventory server, and the display shows where the spool
 // belongs. The server also picks the state the roll is probably in (wrapped,
 // bagged, bare...); turn the knob to choose another and press to confirm.
+//
+// With nothing on the platform, turning the knob switches between normal use
+// (rolls coming back from the printer) and receiving a shipment (new rolls).
 // All inventory logic lives on the server.
 #include <Arduino.h>
 #include <Adafruit_GFX.h>
@@ -46,6 +49,13 @@ static long currentState = -1;
 static bool lastScanOk = false;
 static float lastGrams = 0;
 static String lastPayload;
+
+// Receive-shipment mode: scans are of rolls arriving, not coming back from
+// the printer. It switches itself off after a while so that it is not left
+// on by mistake.
+static bool receiveMode = false;
+static uint32_t modeTouched = 0;
+static const uint32_t RECEIVE_TIMEOUT_MS = 15UL * 60UL * 1000UL;
 
 // One count per detent: on a falling edge of A, B tells the direction.
 static volatile int32_t encCount = 0;
@@ -97,7 +107,15 @@ static void drawIdle(float grams) {
   if (showingResult && millis() - resultAt < 60000) return;
   showingResult = false;
   if (idleDirty) {
-    header("Ready", ST77XX_GREEN);
+    if (receiveMode) {
+      header("Receiving shipment", ST77XX_ORANGE);
+    } else {
+      header("Ready", ST77XX_GREEN);
+    }
+    tft.setTextColor(DIM);
+    tft.setTextSize(1);
+    tft.setCursor(8, 180);
+    tft.print(receiveMode ? "Turn the knob back for normal use." : "Turn the knob to receive a shipment.");
     tft.setTextColor(DIM);
     tft.setTextSize(2);
     tft.setCursor(8, 50);
@@ -330,6 +348,7 @@ static bool sendScan(const uint8_t *dump, float grams, long stateId = -1) {
     body += ",\"amend\":true,\"state_id\":";
     body += String(stateId);
   }
+  if (receiveMode) body += ",\"mode\":\"receive\"";
   body += "}";
 
   ensureWifi();
@@ -447,7 +466,20 @@ void setup() {
 
 void loop() {
   handleButton();
-  encoderDelta(); // turning the knob with nothing on the platform does nothing
+
+  // With nothing on the platform the knob picks the mode: clockwise for
+  // receiving a shipment, back for normal use.
+  int32_t turned = encoderDelta();
+  if (turned != 0 && (turned > 0) != receiveMode) {
+    receiveMode = turned > 0;
+    modeTouched = millis();
+    showingResult = false;
+    idleDirty = true;
+  }
+  if (receiveMode && millis() - modeTouched > RECEIVE_TIMEOUT_MS) {
+    receiveMode = false;
+    idleDirty = true;
+  }
 
   uint8_t uid[7], uidLen = 0;
   if (!nfcOk || !nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLen, 150)) {
@@ -464,6 +496,7 @@ void loop() {
   }
 
   message("Weighing", ST77XX_CYAN, "Hold still...");
+  modeTouched = millis(); // a scan keeps receive mode alive
   encoderDelta();
   lastScanOk = sendScan(dump, stableGrams());
 

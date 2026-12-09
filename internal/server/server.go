@@ -148,7 +148,11 @@ func guessForm(nominal int, gross *int, st Settings) string {
 type scanOpts struct {
 	StateID *int64 // the state chosen on the station; nil lets the server pick
 	Amend   bool   // a re-send of the previous scan with a different state
+	Receive bool   // the station is in "receive shipment" mode: rolls are arriving, not coming back from the printer
 }
+
+// A roll that weighs at least this much less than last time has been printed from.
+const usedDropG = 15
 
 func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error) {
 	tag, err := bambu.Parse(dump)
@@ -183,6 +187,15 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 			fromOrder = err == nil
 		}
 	}
+	// Has it lost weight since it was last on the scale?
+	lighter := false
+	if gross != nil && !created && !opt.Amend {
+		before, err := s.store.Spool(id)
+		if err != nil {
+			return nil, err
+		}
+		lighter = before.GrossG != nil && *gross <= *before.GrossG-usedDropG
+	}
 	if gross != nil {
 		if err := s.store.RecordWeight(id, *gross, opt.Amend); err != nil {
 			return nil, err
@@ -192,20 +205,40 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 	if err != nil {
 		return nil, err
 	}
-	// Settle the roll's state: the one chosen at the station, else the one
-	// it was last in, else a likely default.
+	// Settle the roll's state.
 	states, err := s.store.States()
 	if err != nil {
 		return nil, err
 	}
+	isNew := created || adopted
+	cur := (*State)(nil)
+	if sp.StateID != nil {
+		cur = findState(states, *sp.StateID)
+	}
 	var state *State
 	switch {
 	case opt.StateID != nil:
+		// Chosen on the station's knob.
 		if state = findState(states, *opt.StateID); state == nil {
 			return nil, badRequest{errors.New("no such state")}
 		}
+	case opt.Receive && isNew:
+		// Arriving in a shipment: still wrapped.
+		state = defaultState(states, sp.Form, true)
+	case created && fromOrder:
+		// Not in receive mode, but it matches a purchase that was waiting.
+		state = defaultState(states, sp.Form, true)
+	case created:
+		// Never seen and not expected: stock that has been around. A
+		// spool is taken to be part-used; a bare refill cannot be.
+		if state = usedState(states); state == nil || sp.Form == "refill" {
+			state = defaultState(states, sp.Form, false)
+		}
+	case !opt.Receive && lighter && (cur == nil || !cur.Used):
+		// Back from the printer with less on it than before.
+		state = usedState(states)
 	case sp.StateID == nil:
-		state = defaultState(states, sp.Form, fromOrder)
+		state = defaultState(states, sp.Form, false)
 	}
 	if state != nil {
 		if err := s.store.setState(sp, state); err != nil {
@@ -227,6 +260,10 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 	switch {
 	case sp.Loc == nil:
 		res.Message = "No free " + sp.Form + " slot. Add a rack on the web page."
+	case opt.Receive && !isNew:
+		res.Message = "Already in the inventory, not part of this shipment"
+	case opt.Receive && !fromOrder && !adopted:
+		res.Message = "Received, but not on any order"
 	case adopted:
 		res.Message = "Placed " + sp.Form + " now scanned"
 	case fromOrder:
@@ -268,6 +305,7 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 		WeightG *float64 `json:"weight_g"` // gross scale reading; omit when not weighed
 		StateID *int64   `json:"state_id"` // chosen on the station's knob; omit to let the server pick
 		Amend   bool     `json:"amend"`    // same placement re-sent with another state
+		Mode    string   `json:"mode"`     // "receive" while the station is receiving a shipment
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -282,7 +320,7 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 		g := int(*req.WeightG + 0.5)
 		gross = &g
 	}
-	res, err := s.scan(dump, gross, scanOpts{req.StateID, req.Amend})
+	res, err := s.scan(dump, gross, scanOpts{req.StateID, req.Amend, req.Mode == "receive"})
 	s.writeScan(w, res, err)
 }
 
@@ -304,6 +342,7 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 		GrossG    *int   `json:"gross_g"`
 		StateID   *int64 `json:"state_id"`
 		Amend     bool   `json:"amend"`
+		Mode      string `json:"mode"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -337,7 +376,7 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	res, err := s.scan(dump, req.GrossG, scanOpts{req.StateID, req.Amend})
+	res, err := s.scan(dump, req.GrossG, scanOpts{req.StateID, req.Amend, req.Mode == "receive"})
 	s.writeScan(w, res, err)
 }
 

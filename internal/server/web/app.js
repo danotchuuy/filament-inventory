@@ -448,6 +448,7 @@ async function station() {
       <label>Nominal (g) <input id="s-nom" type="number" value="1000" style="width:90px"></label>
       <label>Scale reading (g) <input id="s-gross" type="number" placeholder="none" style="width:110px"></label>
       <label>State <select id="s-state"><option value="">Let the server pick</option>${simStates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
+      <label>Station mode <select id="s-mode"><option value="">Normal</option><option value="receive">Receive shipment</option></select></label>
       <button class="primary" id="s-go">Scan</button>
     </div></div>
     <div class="panel"><h2>Hardware station</h2>
@@ -462,7 +463,7 @@ async function station() {
       tray_uid: uid, detail: known ? known.detail : $('#s-detail').value,
       color_hex: known ? known.color_hex : $('#s-color').value.slice(1),
       nominal_g: known ? known.nominal_g : Number($('#s-nom').value), gross_g: g === '' ? null : Number(g),
-      state_id: $('#s-state').value === '' ? null : Number($('#s-state').value),
+      state_id: $('#s-state').value === '' ? null : Number($('#s-state').value), mode: $('#s-mode').value,
     });
     await station();
   });
@@ -476,10 +477,11 @@ async function settings() {
       <td><input data-f="name" value="${esc(t.name)}" maxlength="40" style="width:240px" placeholder="New state"></td><td>${formSel(t.form)}</td>
       <td><input data-f="tare_g" type="number" min="0" value="${esc(t.tare_g)}" style="width:90px"></td>
       <td><input data-f="sealed" type="checkbox" ${t.sealed ? 'checked' : ''}></td>
+      <td><input data-f="used" type="checkbox" ${t.used ? 'checked' : ''}></td>
       <td><button data-save>${t.id ? 'Save' : 'Add'}</button> ${t.id ? '<button class="danger" data-rm>Delete</button>' : ''}</td></tr>`;
   main.innerHTML = `<div class="panel"><h2>Roll states</h2>
-    <p class="muted">The conditions a roll can be in when it goes on the scale. The station offers them on its knob, and each has its own empty weight: everything on the scale that is not filament (spool or core, bag, desiccant, wrapping). Weigh each one empty on your station. An unopened state counts the roll as full and ignores the scale.</p>
-    <table><thead><tr><th>Name</th><th>Kind</th><th>Empty weight (g)</th><th>Unopened</th><th></th></tr></thead>
+    <p class="muted">The conditions a roll can be in when it goes on the scale. The station offers them on its knob, and each has its own empty weight: everything on the scale that is not filament (spool or core, bag, desiccant, wrapping). Weigh each one empty on your station. An unopened state counts the roll as full and ignores the scale. A roll that comes back from the printer lighter than before is moved to the first part-used state in the list; a roll received in a shipment gets the first unopened state for its kind.</p>
+    <table><thead><tr><th>Name</th><th>Kind</th><th>Empty weight (g)</th><th>Unopened</th><th>Part-used</th><th></th></tr></thead>
     <tbody>${states.map(stateRow).join('')}${stateRow({ name: '', form: 'spool', tare_g: 250, sealed: false })}</tbody></table></div>
     <div class="panel"><h2>Empty weights for rolls with no state</h2>
     <p class="muted">Used only for a roll that has no state set. A single roll can also be given its own empty weight from its detail view.</p>
@@ -491,7 +493,7 @@ async function settings() {
   main.querySelectorAll('tr[data-state]').forEach(tr => {
     const id = tr.dataset.state, f = n => tr.querySelector(`[data-f="${n}"]`);
     tr.querySelector('[data-save]').onclick = guard(async () => {
-      const body = { name: f('name').value, form: f('form').value, tare_g: Number(f('tare_g').value), sealed: f('sealed').checked };
+      const body = { name: f('name').value, form: f('form').value, tare_g: Number(f('tare_g').value), sealed: f('sealed').checked, used: f('used').checked };
       await api(id ? 'PUT' : 'POST', 'states' + (id ? '/' + id : ''), body); toast('Saved'); settings();
     });
     const rm = tr.querySelector('[data-rm]');

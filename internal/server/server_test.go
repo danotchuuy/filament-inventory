@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/danotchuuy/filament-inventory/internal/makerworld"
@@ -595,7 +596,7 @@ func TestStates(t *testing.T) {
 	}
 	// A bagged part-used spool weighs 20 g more than a bare one.
 	bag := stateID(t, c, "Partial spool, aftermarket bag")
-	c.do("PUT", "/api/states/"+itoa(bag), map[string]any{"name": "Partial spool, aftermarket bag", "form": "spool", "tare_g": 270}, nil)
+	c.do("PUT", "/api/states/"+itoa(bag), map[string]any{"name": "Partial spool, aftermarket bag", "form": "spool", "tare_g": 270, "used": true}, nil)
 
 	scan := func(extra map[string]any) ScanResult {
 		t.Helper()
@@ -609,10 +610,10 @@ func TestStates(t *testing.T) {
 		}
 		return res
 	}
-	// First scan: the server picks the usual open state for a spool and
-	// sends the list for the station's knob.
+	// First scan of a spool nobody ordered: taken to be part-used. The
+	// list of states comes back for the station's knob.
 	a := scan(nil)
-	if a.Spool.State != "New spool, unwrapped" || *a.Spool.RemainingG != 520 || len(a.States) != 6 {
+	if a.Spool.State != "Partial spool, no cover" || *a.Spool.RemainingG != 520 || len(a.States) != 6 {
 		t.Errorf("default: %q %d g, %d states", a.Spool.State, *a.Spool.RemainingG, len(a.States))
 	}
 	// The knob is turned to "bagged": same placement re-sent. The empty
@@ -701,5 +702,83 @@ func TestPlaceUnscanned(t *testing.T) {
 	c.do("POST", item+"/place", map[string]any{}, nil)
 	if code := c.do("POST", item+"/place", map[string]any{}, nil); code != http.StatusConflict {
 		t.Errorf("place with none waiting: status %d", code)
+	}
+}
+
+func TestReceiveMode(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "any", "rows": 1, "slots_per_row": 6}, nil)
+	c.do("POST", "/api/orders", map[string]any{"order_no": "US1", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PLA Basic", "name": "Black", "code": "A00-K0", "form": "refill", "qty": 1, "unit_cost_cents": 1023},
+	}}, nil)
+	scan := func(uid, variant string, gross int, mode string) ScanResult {
+		t.Helper()
+		var res ScanResult
+		body := map[string]any{"tray_uid": uid, "detail": "PLA Basic", "variant_id": variant, "color_hex": "000000", "nominal_g": 1000, "gross_g": gross, "mode": mode}
+		if code := c.do("POST", "/api/sim/scan", body, &res); code != 200 {
+			t.Fatalf("scan: status %d", code)
+		}
+		return res
+	}
+	// Receiving: an ordered refill and a spool nobody ordered both go in
+	// as wrapped and full; the second is flagged.
+	a := scan(uidA, "A00-K0", 1110, "receive")
+	if a.Spool.State != "New refill, wrapped" || *a.Spool.RemainingG != 1000 || *a.Spool.CostCents != 1023 {
+		t.Errorf("received refill: %q %d g", a.Spool.State, *a.Spool.RemainingG)
+	}
+	b := scan(uidB, "A00-D3", 1320, "receive")
+	if b.Spool.State != "New spool, wrapped" || b.Message != "Received, but not on any order" {
+		t.Errorf("received unordered spool: %q, %q", b.Spool.State, b.Message)
+	}
+	// Receiving something already in the inventory changes nothing.
+	if again := scan(uidB, "A00-D3", 1100, "receive"); again.Spool.State != "New spool, wrapped" || again.Message != "Already in the inventory, not part of this shipment" {
+		t.Errorf("re-received: %q, %q", again.Spool.State, again.Message)
+	}
+
+	// Normal mode. Looking a wrapped roll up again at the same weight
+	// leaves it wrapped...
+	if same := scan(uidA, "A00-K0", 1108, ""); same.Spool.State != "New refill, wrapped" {
+		t.Errorf("unchanged roll: %q", same.Spool.State)
+	}
+	// ...but coming back lighter means it has been on the printer: it is
+	// now a part-used spool, weighed against the spool's empty weight.
+	back := scan(uidA, "A00-K0", 850, "")
+	if back.Spool.State != "Partial spool, no cover" || back.Spool.Form != "spool" || back.Spool.Sealed || *back.Spool.RemainingG != 600 {
+		t.Errorf("back from printer: %q %s %d g", back.Spool.State, back.Spool.Form, *back.Spool.RemainingG)
+	}
+	// A part-used roll keeps whichever part-used state it was last given.
+	bag := stateID(t, c, "Partial spool, aftermarket bag")
+	c.do("PATCH", "/api/spools/"+itoa(back.Spool.ID), map[string]any{"state_id": bag}, nil)
+	if later := scan(uidA, "A00-K0", 700, ""); later.Spool.State != "Partial spool, aftermarket bag" {
+		t.Errorf("kept part-used state: %q", later.Spool.State)
+	}
+}
+
+// States made before the part-used flag existed gain it on open.
+func TestUsedFlagMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put the table back the way 0.4 made it.
+	for _, q := range []string{`ALTER TABLE states DROP COLUMN used`} {
+		if err := store.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.Close()
+	if store, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	states, err := store.States()
+	if err != nil || len(states) != 6 {
+		t.Fatalf("states after upgrade: %v %+v", err, states)
+	}
+	for _, st := range states {
+		if st.Used != strings.HasPrefix(st.Name, "Partial ") {
+			t.Errorf("%q: used = %v", st.Name, st.Used)
+		}
 	}
 }

@@ -201,16 +201,29 @@ func Open(path string) (*Store, error) {
 	}
 	// Columns added after the first release; databases made before then
 	// gain them here.
-	for _, col := range []string{"cost_cents INTEGER", "order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL",
-		"state_id INTEGER REFERENCES states(id) ON DELETE SET NULL", "unscanned INTEGER NOT NULL DEFAULT 0"} {
+	for _, c := range [][2]string{
+		{"spools", "cost_cents INTEGER"},
+		{"spools", "order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL"},
+		{"spools", "state_id INTEGER REFERENCES states(id) ON DELETE SET NULL"},
+		{"spools", "unscanned INTEGER NOT NULL DEFAULT 0"},
+		{"states", "used INTEGER NOT NULL DEFAULT 0"},
+	} {
 		var n int
-		name, _, _ := strings.Cut(col, " ")
-		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('spools') WHERE name = ?`, name).Scan(&n); err != nil {
+		name, _, _ := strings.Cut(c[1], " ")
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], name).Scan(&n); err != nil {
 			db.Close()
 			return nil, err
 		}
-		if n == 0 {
-			if _, err := db.Exec(`ALTER TABLE spools ADD COLUMN ` + col); err != nil {
+		if n > 0 {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1]); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if c[0] == "states" && name == "used" {
+			// States seeded before the flag existed: the two part-used ones.
+			if _, err := db.Exec(`UPDATE states SET used = 1 WHERE name LIKE 'Partial %'`); err != nil {
 				db.Close()
 				return nil, err
 			}
