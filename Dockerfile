@@ -13,7 +13,8 @@ LABEL org.opencontainers.image.title="filament-inventory" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.source="https://github.com/danotchuuy/filament-inventory"
-RUN adduser -D -u 1000 app && mkdir /data && chown app /data
+# poppler-utils provides pdftotext, used to read uploaded invoice PDFs.
+RUN apk add --no-cache poppler-utils && adduser -D -u 1000 app && mkdir /data && chown app /data
 USER app
 COPY --from=build /filament-inventory /usr/local/bin/filament-inventory
 ENV ADDR=:8080 DB_PATH=/data/filament.db

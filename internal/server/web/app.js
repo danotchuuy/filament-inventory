@@ -10,6 +10,8 @@ const name = sp => `${esc(sp.detail)} <span class="muted">${esc(sp.color_name)}<
 const grams = sp => sp.remaining_g == null ? '<span class="muted">not weighed</span>' : `${sp.remaining_g} g`;
 const where = sp => sp.location ? esc(sp.location) : '<span class="muted">not placed</span>';
 const when = t => t ? new Date(t).toLocaleString() : '';
+const money = (cents, cur = 'USD') => cents == null ? '' : new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(cents / 100);
+const toCents = v => Math.round(Number(String(v).replace(',', '.')) * 100);
 
 async function api(method, path, body) {
   const r = await fetch('/api/' + path, {
@@ -38,7 +40,7 @@ async function inventory() {
       <label>Search <input id="q" value="${esc(invFilter.q)}" placeholder="material, colour, rack"></label>
       <label>Type <select id="form"><option value="">All</option><option value="spool">Spools</option><option value="refill">Refills</option></select></label>
       <label>Show <select id="arch"><option value="">In stock</option><option value="1">Archived</option></select></label>
-      <span class="muted">${rows.length} of ${spools.length}</span>
+      <span class="muted">${rows.length} of ${spools.length}${rows.some(s => s.value_cents != null) ? ` · ${money(rows.reduce((t, s) => t + (s.value_cents || 0), 0))} of filament left on the rolls with a known cost` : ''}</span>
     </div>
     ${rows.length ? `<table><thead><tr><th>Filament</th><th>Type</th><th class="num">Remaining</th><th>Location</th><th>Last weighed</th></tr></thead>
     <tbody>${rows.map(s => `<tr class="click" data-id="${s.id}">
@@ -56,7 +58,9 @@ async function inventory() {
 
 // ---------- spool detail ----------
 async function spoolDialog(id) {
-  const [{ spool: s, weighings, same_filament }, racks] = await Promise.all([api('GET', 'spools/' + id), api('GET', 'racks')]);
+  const [{ spool: s, weighings, same_filament }, racks, orders] = await Promise.all([api('GET', 'spools/' + id), api('GET', 'racks'), api('GET', 'orders')]);
+  const pendingOpts = orders.flatMap(o => o.items.filter(i => i.pending > 0 || i.id === s.order_item_id).map(i =>
+    `<option value="${i.id}" ${i.id === s.order_item_id ? 'selected' : ''}>${esc(i.product)} ${esc(i.name)} · ${esc(money(i.unit_cost_cents, o.currency))} · ${esc(o.order_no || o.ordered_at)}</option>`));
   const free = racks.flatMap(r => r.slots.filter(x => !x.spool).map(x =>
     `<option value="${x.id}">${esc(r.name)}${x.side ? ' / Side ' + esc(x.side) : ''} / Row ${x.row} / Slot ${x.slot}</option>`));
   const others = same_filament.filter(o => o.form !== s.form || o.form === 'refill');
@@ -66,6 +70,7 @@ async function spoolDialog(id) {
     <dl>
       <dt>Remaining</dt><dd>${grams(s)}${s.percent == null ? '' : ` of ${s.nominal_g} g (${s.percent}%)`}</dd>
       <dt>Scale reading</dt><dd>${s.gross_g == null ? '—' : s.gross_g + ' g'}, less ${s.tare_g} g empty ${esc(s.form)}${s.tare_override_g == null ? '' : ' (set for this one)'}</dd>
+      <dt>Cost</dt><dd>${s.cost_cents == null ? '<span class="muted">not known</span>' : `${esc(money(s.cost_cents))} new${s.value_cents == null ? '' : `, ${esc(money(s.value_cents))} of filament left`}`}</dd>
       <dt>Print temps</dt><dd>nozzle ${s.hotend_min_c}–${s.hotend_max_c} °C, bed ${s.bed_temp_c} °C</dd>
       <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h</dd>
       <dt>Made</dt><dd>${esc(s.produced_at) || '—'}</dd>
@@ -78,6 +83,10 @@ async function spoolDialog(id) {
       <label>Colour name <input id="d-color" value="${esc(s.color_name)}"></label>
       <label>Scale reading (g) <input id="d-gross" type="number" min="0" style="width:110px" value="${s.gross_g ?? ''}"></label>
       <label>Empty weight (g) <input id="d-tare" type="number" min="0" style="width:110px" placeholder="${s.tare_g}" value="${s.tare_override_g ?? ''}"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>Cost when new <input id="d-cost" type="number" min="0" step="0.01" style="width:110px" value="${s.cost_cents == null ? '' : (s.cost_cents / 100).toFixed(2)}"></label>
+      <label>From purchase <select id="d-item"><option value="">None</option>${pendingOpts.join('')}</select></label>
     </div>
     <label style="margin-top:10px">Note <input id="d-note" value="${esc(s.note)}"></label>
     <div class="row" style="margin-top:10px">
@@ -100,6 +109,9 @@ async function spoolDialog(id) {
     const g = $('#d-gross').value, t = $('#d-tare').value;
     if (g !== '' && Number(g) !== s.gross_g) patch.gross_g = Number(g);
     if ((t === '' ? null : Number(t)) !== s.tare_override_g) patch.tare_override_g = t === '' ? null : Number(t);
+    const item = $('#d-item').value === '' ? null : Number($('#d-item').value), cost = $('#d-cost').value;
+    if (item !== s.order_item_id) patch.order_item_id = item; // linking takes the purchase's cost
+    else if ((cost === '' ? null : toCents(cost)) !== s.cost_cents) patch.cost_cents = cost === '' ? null : toCents(cost);
     await api('PATCH', 'spools/' + id, patch);
     const slot = $('#d-slot').value;
     if (slot) await api('POST', `spools/${id}/move`, slot === 'auto' ? { auto: true } : { slot_id: slot === 'none' ? null : Number(slot) });
@@ -239,6 +251,105 @@ async function model() {
   show();
 }
 
+// ---------- purchases ----------
+const blankItem = () => ({ product: '', name: '', color_code: '', code: '', form: '', nominal_g: 1000, qty: 1, cost: '' });
+let draft = { vendor: 'Bambu Lab', order_no: '', ordered_at: '', currency: 'USD', items: [blankItem()], text: '', invoice_id: null };
+async function purchases() {
+  const orders = await api('GET', 'orders');
+  const pending = orders.flatMap(o => o.items.filter(i => i.pending > 0).map(i => ({ ...i, o })));
+  const itemName = i => `${esc(i.product)} ${esc(i.name)}${i.color_code ? ` <span class="muted">(${esc(i.color_code)})</span>` : ''}`;
+  const formOpt = v => ['', 'refill', 'spool'].map(f => `<option value="${f}" ${f === v ? 'selected' : ''}>${f || 'not stated'}</option>`).join('');
+  main.innerHTML = `<div class="panel"><h2>Waiting to be scanned</h2>
+    ${pending.length ? `<table><thead><tr><th>Filament</th><th>Tag code</th><th>Type</th><th class="num">Each</th><th class="num">Waiting</th><th>Order</th><th></th></tr></thead>
+      <tbody>${pending.map(i => `<tr><td>${itemName(i)}</td>
+        <td>${i.code ? esc(i.code) : `<button data-code="${i.id}">Set code</button>`}</td><td>${esc(i.form) || '<span class="muted">not stated</span>'}</td>
+        <td class="num">${esc(money(i.unit_cost_cents, i.o.currency))}</td><td class="num">${i.pending} of ${i.qty}</td>
+        <td class="muted">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
+        <td><button data-drop="${i.id}" data-recv="${i.received}" title="Stop waiting for the rest of this item">Not coming</button></td></tr>`).join('')}</tbody></table>
+      <p class="muted">Scanning a new spool at the station takes the oldest waiting roll with the same tag code off this list and gives the spool its cost. Rolls without a code are matched on the product name when only one colour of it is waiting; otherwise link them from the spool's detail view.</p>`
+      : '<div class="empty">Nothing is waiting. Add an order below when you buy filament.</div>'}</div>
+
+    <div class="panel"><h2>Add an order</h2>
+    <div class="row" style="margin-bottom:12px"><label>Upload a Bambu Lab invoice (PDF) <input id="p-file" type="file" accept="application/pdf,.pdf"></label>
+      ${draft.invoice_id ? `<span class="muted">Invoice attached. <a href="/api/invoices/${draft.invoice_id}" target="_blank" rel="noopener">View PDF</a></span>` : ''}</div>
+    <label>Or paste the invoice text here <textarea id="p-text" rows="4" placeholder="Copy the text of the invoice PDF, order e-mail or order page and paste it here">${esc(draft.text)}</textarea></label>
+    <div class="row" style="margin:8px 0 14px"><button id="p-parse">Read items from text</button><span class="muted">Check what it found before saving; the reader is a best effort.</span></div>
+    <div class="row">
+      <label>Vendor <input id="p-vendor" value="${esc(draft.vendor)}" style="width:140px"></label>
+      <label>Order number <input id="p-no" value="${esc(draft.order_no)}" style="width:170px"></label>
+      <label>Date <input id="p-date" type="date" value="${esc(draft.ordered_at)}"></label>
+      <label>Currency <input id="p-cur" value="${esc(draft.currency)}" style="width:70px" maxlength="3"></label>
+    </div>
+    <table style="margin-top:10px"><thead><tr><th>Product</th><th>Colour name</th><th>Colour code</th><th>Tag code</th><th>Type</th><th>Grams</th><th>Qty</th><th>Price each</th><th></th></tr></thead>
+    <tbody>${draft.items.map((it, n) => `<tr data-n="${n}">
+      <td><input data-f="product" value="${esc(it.product)}" placeholder="PLA Basic" style="width:120px"></td>
+      <td><input data-f="name" value="${esc(it.name)}" placeholder="Black" style="width:150px"></td>
+      <td><input data-f="color_code" value="${esc(it.color_code)}" placeholder="10101" style="width:80px"></td>
+      <td><input data-f="code" value="${esc(it.code)}" placeholder="A00-K0" style="width:80px"></td>
+      <td><select data-f="form">${formOpt(it.form)}</select></td>
+      <td><input data-f="nominal_g" type="number" min="0" value="${esc(it.nominal_g)}" style="width:80px"></td>
+      <td><input data-f="qty" type="number" min="1" value="${esc(it.qty)}" style="width:64px"></td>
+      <td><input data-f="cost" type="number" min="0" step="0.01" value="${esc(it.cost)}" style="width:90px"></td>
+      <td><button data-rm="${n}" title="Remove this line">✕</button></td></tr>`).join('')}</tbody></table>
+    <div class="row" style="margin-top:10px"><button id="p-add">Add a line</button><button class="primary" id="p-save">Save order</button></div>
+    <p class="muted">The tag code (like A00-K0) is what lets a scan find its purchase. It is the start of the store SKU and is shown in a spool's detail view under Tag.</p></div>
+
+    <div class="panel"><h2>Orders</h2>
+    ${orders.length ? orders.map(o => `<h3>${esc(o.vendor)} ${esc(o.order_no)} <span class="muted">${esc(o.ordered_at)} · ${esc(money(o.items.reduce((t, i) => t + i.unit_cost_cents * i.qty, 0), o.currency))}</span>
+      ${o.invoice_id ? `<a href="/api/invoices/${o.invoice_id}" target="_blank" rel="noopener" style="font-weight:400">invoice PDF</a>` : ''}
+      <button class="danger" data-delorder="${o.id}" style="float:right">Delete</button></h3>
+      <table>${o.items.map(i => `<tr><td>${itemName(i)}</td><td class="muted">${esc(i.code)}</td><td class="num">${i.qty} × ${esc(money(i.unit_cost_cents, o.currency))}</td>
+        <td class="num">${i.received} received${i.pending ? `, ${i.pending} waiting` : ''}</td></tr>`).join('')}</table>`).join('')
+      : '<div class="empty">No orders yet.</div>'}</div>`;
+
+  const sync = () => {
+    Object.assign(draft, { text: $('#p-text').value, vendor: $('#p-vendor').value, order_no: $('#p-no').value, ordered_at: $('#p-date').value, currency: $('#p-cur').value });
+    main.querySelectorAll('tr[data-n]').forEach(tr => tr.querySelectorAll('[data-f]').forEach(el => { draft.items[tr.dataset.n][el.dataset.f] = el.value; }));
+  };
+  $('#p-add').onclick = () => { sync(); draft.items.push(blankItem()); purchases(); };
+  main.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { sync(); draft.items.splice(Number(b.dataset.rm), 1); if (!draft.items.length) draft.items.push(blankItem()); purchases(); });
+  const fill = o => {
+    if (o.items.length) draft.items = o.items.map(i => ({ ...i, cost: i.unit_cost_cents ? (i.unit_cost_cents / 100).toFixed(2) : '' }));
+    if (o.order_no) draft.order_no = o.order_no;
+    if (o.ordered_at) draft.ordered_at = o.ordered_at;
+    toast(o.items.length ? `Found ${o.items.length} line${o.items.length === 1 ? '' : 's'}. Check them before saving.` : 'No filament lines recognised. The text read from the PDF is shown; add the items by hand.');
+    purchases();
+  };
+  $('#p-parse').onclick = guard(async () => { sync(); fill(await api('POST', 'orders/parse', { text: draft.text })); });
+  $('#p-file').onchange = guard(async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    sync();
+    const r = await fetch('/api/invoices?name=' + encodeURIComponent(file.name), { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
+    const data = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(data?.error || r.statusText);
+    draft.invoice_id = data.invoice_id; draft.text = data.text;
+    fill(data.order);
+  });
+  $('#p-save').onclick = guard(async () => {
+    sync();
+    const items = draft.items.filter(i => i.product.trim() || i.name.trim()).map(i => ({
+      product: i.product, name: i.name, color_code: i.color_code, code: i.code, form: i.form, sku: i.sku || '',
+      nominal_g: Number(i.nominal_g) || 1000, qty: Number(i.qty) || 1, unit_cost_cents: i.cost === '' ? 0 : toCents(i.cost),
+    }));
+    if (!items.length) return toast('Add at least one line');
+    await api('POST', 'orders', { vendor: draft.vendor, order_no: draft.order_no, ordered_at: draft.ordered_at, currency: draft.currency, invoice_id: draft.invoice_id, items });
+    draft = { vendor: draft.vendor, order_no: '', ordered_at: '', currency: draft.currency, items: [blankItem()], text: '', invoice_id: null };
+    toast('Order saved'); purchases();
+  });
+  main.querySelectorAll('[data-delorder]').forEach(b => b.onclick = guard(async () => {
+    if (!confirm('Delete this order? Rolls still waiting from it leave the list. Spools already received keep their cost.')) return;
+    await api('DELETE', 'orders/' + b.dataset.delorder); purchases();
+  }));
+  main.querySelectorAll('[data-drop]').forEach(b => b.onclick = guard(async () => {
+    await api('PATCH', 'order-items/' + b.dataset.drop, { qty: Number(b.dataset.recv) }); purchases();
+  }));
+  main.querySelectorAll('[data-code]').forEach(b => b.onclick = guard(async () => {
+    const code = prompt('Tag code for this filament, like A00-K0:');
+    if (code) { await api('PATCH', 'order-items/' + b.dataset.code, { code }); purchases(); }
+  }));
+}
+
 // ---------- racks ----------
 async function racks() {
   const list = await api('GET', 'racks');
@@ -332,7 +443,7 @@ async function settings() {
   });
 }
 
-const pages = { inventory, find, model, racks, station, settings };
+const pages = { inventory, find, model, purchases, racks, station, settings };
 async function route() {
   const page = pages[location.hash.slice(1)] ? location.hash.slice(1) : 'inventory';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + page));

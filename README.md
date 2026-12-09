@@ -27,7 +27,7 @@ Open `http://<host>:8080`. The database lives in the `filament-data` volume.
 
 The web page and its API have no login. Keep the server on your LAN or put it behind a reverse proxy that adds one.
 
-Without Docker: `go run ./cmd/filament-inventory` (Go 1.26, no C compiler needed).
+Without Docker: `go run ./cmd/filament-inventory` (Go 1.26, no C compiler needed). Reading invoice PDFs needs `pdftotext` (package `poppler-utils`) on the PATH; the Docker image includes it.
 
 ### Image tags
 
@@ -53,6 +53,8 @@ Simulated scans take the same code path as real ones.
 - **Do I have enough.** Spools are matched on filament type and tag colour. The emptiest spool that still covers the job is offered first so part-used spools get finished. If no loaded spool is enough it says whether a refill is, or whether only the combined stock is.
 
 - **Check a model.** Paste a MakerWorld model link on **Check a Model**. The server reads the model's print profiles, adds up the grams of each filament across the selected ones, and matches each against stock of the same material by colour nearness (the designer's slicer colours are rarely an exact Bambu colour, so check the swatches). Whatever is missing or short goes into a list to order. If the linked profile is one part of a set ("1/2 …", "2/2 …"), the other parts for the same printer are selected with it. When the model has a ready-to-build kit, its filament list names the exact store filaments (for example "PLA Matte, Matte Terracotta (11203)", code `A01-R2`). That code is the variant id on a spool's tag, so stock is matched by code first, with near colours offered as substitutes, and the order list uses the real names with store links. The kit gives no amounts, so each kit filament is tied to a sliced colour to get its grams: by tag colour when you own one, otherwise by the colour words in its name. This uses the JSON endpoint MakerWorld's own pages call, which is not a documented API and may change or start refusing requests.
+
+- **Purchases and cost.** On **Purchases**, upload a Bambu Lab invoice PDF (or paste invoice text, or type the lines in). The server reads the filament lines for you to check, then saves them as an order. Rolls you have bought but not scanned yet sit in a "waiting to be scanned" list. When a new spool is scanned, the oldest waiting roll with the same tag code (the start of the store SKU, like `A00-K0`) comes off the list and the spool takes its cost; if the invoice says "Refill", that also settles the spool-or-refill question. Each spool then shows what it cost and the value of the filament left on it. The uploaded PDF is kept in the data volume and linked from its order. The invoice reader has only been tried on a made-up layout so far, so always check the lines it finds.
 
 Colour names are a rough guess from the tag's RGB value (the tag has no name). Edit them in the detail view.
 

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +67,37 @@ CREATE TABLE IF NOT EXISTS weighings(
   at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS invoices(
+  id INTEGER PRIMARY KEY,
+  filename TEXT NOT NULL,
+  sha256 TEXT NOT NULL UNIQUE,
+  size INTEGER NOT NULL,
+  uploaded_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orders(
+  id INTEGER PRIMARY KEY,
+  invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+  vendor TEXT NOT NULL DEFAULT '',
+  order_no TEXT NOT NULL DEFAULT '',
+  ordered_at TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS order_items(
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  product TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  color_code TEXT NOT NULL DEFAULT '',
+  code TEXT NOT NULL DEFAULT '',
+  sku TEXT NOT NULL DEFAULT '',
+  form TEXT NOT NULL DEFAULT '',
+  nominal_g INTEGER NOT NULL DEFAULT 1000,
+  unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+  qty INTEGER NOT NULL DEFAULT 1,
+  received INTEGER NOT NULL DEFAULT 0
+);
 `
 
 // Settings are the empty-carrier weights subtracted from a scale reading.
@@ -120,6 +152,8 @@ type Spool struct {
 	Archived      bool    `json:"archived"`
 	CreatedAt     string  `json:"created_at"`
 	UpdatedAt     string  `json:"updated_at"`
+	CostCents     *int    `json:"cost_cents"`    // what the roll cost when new
+	OrderItemID   *int64  `json:"order_item_id"` // the purchase it came from
 
 	// Derived on read.
 	TareG      int    `json:"tare_g"`
@@ -127,9 +161,13 @@ type Spool struct {
 	Percent    *int   `json:"percent"`
 	Loc        *Loc   `json:"loc"`
 	Location   string `json:"location"`
+	ValueCents *int   `json:"value_cents"` // cost of the filament still on the roll
 }
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db  *sql.DB
+	dir string // where uploaded files are kept, beside the database
+}
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
@@ -144,7 +182,23 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db}, nil
+	// Columns added after the first release; databases made before then
+	// gain them here.
+	for _, col := range []string{"cost_cents INTEGER", "order_item_id INTEGER REFERENCES order_items(id) ON DELETE SET NULL"} {
+		var n int
+		name, _, _ := strings.Cut(col, " ")
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('spools') WHERE name = ?`, name).Scan(&n); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE spools ADD COLUMN ` + col); err != nil {
+				db.Close()
+				return nil, err
+			}
+		}
+	}
+	return &Store{db: db, dir: filepath.Dir(path)}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -185,7 +239,7 @@ func (s *Store) SaveSettings(st Settings) error {
 const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p.material_id, p.variant_id,
   p.color_hex, p.color2_hex, p.color_name, p.nominal_g, p.diameter_mm, p.length_m, p.dry_temp_c, p.dry_hours,
   p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
-  p.weighed_at, p.note, p.archived, p.created_at, p.updated_at,
+  p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id,
   s.id, r.id, r.name, s.side, s.row_no, s.pos
   FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id `
 
@@ -203,12 +257,12 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 	out := []Spool{}
 	for rows.Next() {
 		var p Spool
-		var tare, gross, slotID, rackID, row, pos sql.NullInt64
+		var tare, gross, slotID, rackID, row, pos, cost, item sql.NullInt64
 		var weighed, rack, side sql.NullString
 		if err := rows.Scan(&p.ID, &p.TrayUID, &p.TagUID, &p.Material, &p.Detail, &p.MaterialID, &p.VariantID,
 			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
 			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
-			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt,
+			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item,
 			&slotID, &rackID, &rack, &side, &row, &pos); err != nil {
 			return nil, err
 		}
@@ -230,6 +284,17 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 			if p.NominalG > 0 {
 				pct := min(rem*100/p.NominalG, 100)
 				p.Percent = &pct
+			}
+		}
+		if item.Valid {
+			p.OrderItemID = &item.Int64
+		}
+		if cost.Valid {
+			c := int(cost.Int64)
+			p.CostCents = &c
+			if p.RemainingG != nil && p.NominalG > 0 {
+				v := c * min(*p.RemainingG, p.NominalG) / p.NominalG
+				p.ValueCents = &v
 			}
 		}
 		if slotID.Valid {

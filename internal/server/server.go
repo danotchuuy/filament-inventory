@@ -54,6 +54,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/spools/{id}/move", s.handleMove)
 	mux.HandleFunc("DELETE /api/spools/{id}", s.handleDeleteSpool)
 
+	mux.HandleFunc("GET /api/orders", s.handleOrders)
+	mux.HandleFunc("POST /api/orders", s.handleAddOrder)
+	mux.HandleFunc("POST /api/orders/parse", s.handleParseInvoice)
+	mux.HandleFunc("DELETE /api/orders/{id}", s.handleDeleteOrder)
+	mux.HandleFunc("POST /api/invoices", s.handleUploadInvoice)
+	mux.HandleFunc("GET /api/invoices/{id}", s.handleInvoice)
+	mux.HandleFunc("GET /api/invoices/{id}/text", s.handleInvoice)
+	mux.HandleFunc("PATCH /api/order-items/{id}", s.handlePatchItem)
+
 	mux.HandleFunc("GET /api/racks", s.handleRacks)
 	mux.HandleFunc("POST /api/racks", s.handleAddRack)
 	mux.HandleFunc("DELETE /api/racks/{id}", s.handleDeleteRack)
@@ -144,6 +153,23 @@ func (s *Server) scan(dump []byte, gross *int) (*ScanResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A spool seen for the first time may be one of the rolls waiting on the
+	// purchases stack. Linking it gives it a cost and, when the invoice says
+	// so, settles whether it is a refill before a rack is chosen.
+	fromOrder := false
+	if created {
+		item, err := s.store.MatchPending(tag.VariantID, tag.Detail)
+		if err != nil {
+			return nil, err
+		}
+		if item != nil {
+			err := s.store.LinkSpool(id, item.ID)
+			if err != nil && !errors.Is(err, ErrNonePending) {
+				return nil, err
+			}
+			fromOrder = err == nil
+		}
+	}
 	if gross != nil {
 		if err := s.store.RecordWeight(id, *gross); err != nil {
 			return nil, err
@@ -165,6 +191,8 @@ func (s *Server) scan(dump []byte, gross *int) (*ScanResult, error) {
 	switch {
 	case sp.Loc == nil:
 		res.Message = "No free " + sp.Form + " slot. Add a rack on the web page."
+	case fromOrder:
+		res.Message = "New " + sp.Form + " received from a purchase"
 	case created:
 		res.Message = "New " + sp.Form + " registered"
 	default:
@@ -329,6 +357,8 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 		Archived      *bool           `json:"archived"`
 		GrossG        *int            `json:"gross_g"`
 		TareOverrideG json.RawMessage `json:"tare_override_g"` // number, or null to clear
+		CostCents     json.RawMessage `json:"cost_cents"`      // number, or null to clear
+		OrderItemID   json.RawMessage `json:"order_item_id"`   // a pending purchase item, or null to unlink
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -350,6 +380,29 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		do(`UPDATE spools SET tare_override_g=?, updated_at=? WHERE id=?`, n)
+	}
+	if len(req.OrderItemID) > 0 {
+		var item *int64
+		if err := json.Unmarshal(req.OrderItemID, &item); err != nil {
+			fail(w, http.StatusBadRequest, "order_item_id must be a number or null")
+			return
+		}
+		if item == nil {
+			errs = append(errs, s.store.UnlinkSpool(id))
+		} else if err := s.store.LinkSpool(id, *item); errors.Is(err, ErrNonePending) {
+			fail(w, http.StatusConflict, "%v", err)
+			return
+		} else {
+			errs = append(errs, err)
+		}
+	}
+	if len(req.CostCents) > 0 {
+		var n *int
+		if err := json.Unmarshal(req.CostCents, &n); err != nil || (n != nil && *n < 0) {
+			fail(w, http.StatusBadRequest, "cost_cents must be a non-negative number or null")
+			return
+		}
+		do(`UPDATE spools SET cost_cents=?, updated_at=? WHERE id=?`, n)
 	}
 	if req.GrossG != nil {
 		if *req.GrossG < 0 || *req.GrossG > 20000 {

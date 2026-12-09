@@ -327,3 +327,92 @@ func TestPartSet(t *testing.T) {
 		}
 	}
 }
+
+func TestPurchases(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "spool", "rows": 1, "slots_per_row": 4}, nil)
+	c.do("POST", "/api/racks", map[string]any{"name": "Shelf", "kind": "refill", "rows": 1, "slots_per_row": 4}, nil)
+
+	order := map[string]any{"vendor": "Bambu Lab", "order_no": "US123", "ordered_at": "2026-12-01", "items": []map[string]any{
+		{"product": "PLA Basic", "name": "Black", "code": "a00-k0", "form": "refill", "qty": 2, "unit_cost_cents": 1599},
+		{"product": "PLA Matte", "name": "Matte Terracotta", "qty": 1, "unit_cost_cents": 1999},
+	}}
+	var orders []Order
+	if code := c.do("POST", "/api/orders", order, &orders); code != 200 || len(orders) != 1 || orders[0].Items[0].Pending != 2 {
+		t.Fatalf("add order: %d %+v", code, orders)
+	}
+	scan := func(uid, detail, variant string, gross int) ScanResult {
+		t.Helper()
+		var res ScanResult
+		body := map[string]any{"tray_uid": uid, "detail": detail, "variant_id": variant, "color_hex": "000000", "nominal_g": 1000, "gross_g": gross}
+		if code := c.do("POST", "/api/sim/scan", body, &res); code != 200 {
+			t.Fatalf("scan: %d", code)
+		}
+		return res
+	}
+	// Matched by tag code. The invoice says refill, which overrides the
+	// weight-based guess (1250 g reads like a loaded spool) and picks the rack.
+	a := scan(uidA, "PLA Basic", "A00-K0", 1250)
+	if a.Spool.CostCents == nil || *a.Spool.CostCents != 1599 || a.Spool.Form != "refill" || a.Location != "Shelf / Row 1 / Slot 1" {
+		t.Errorf("first black: cost %v form %s at %q", a.Spool.CostCents, a.Spool.Form, a.Location)
+	}
+	// Scanning the same spool again does not use up another waiting roll.
+	scan(uidA, "PLA Basic", "A00-K0", 1000)
+	// No code on the item, but only one colour of PLA Matte is waiting.
+	m := scan(uidB, "PLA Matte", "A01-R2", 650)
+	if m.Spool.CostCents == nil || *m.Spool.CostCents != 1999 || m.Spool.ValueCents == nil || *m.Spool.ValueCents != 799 {
+		t.Errorf("matte: cost %v value %v", m.Spool.CostCents, m.Spool.ValueCents)
+	}
+	// A filament nobody ordered gets no cost.
+	if g := scan(uidC, "PETG HF", "G02-G0", 1250); g.Spool.CostCents != nil {
+		t.Errorf("unordered spool has a cost: %v", *g.Spool.CostCents)
+	}
+	c.do("GET", "/api/orders", nil, &orders)
+	if it := orders[0].Items; it[0].Received != 1 || it[0].Pending != 1 || it[1].Pending != 0 {
+		t.Errorf("after scans: %+v", it)
+	}
+	// Unlinking puts the roll back on the stack; linking by hand takes it off.
+	var sp Spool
+	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"order_item_id": nil}, &sp)
+	c.do("PATCH", "/api/spools/"+itoa(sp.ID), map[string]any{"order_item_id": orders[0].Items[0].ID}, &sp)
+	c.do("GET", "/api/orders", nil, &orders)
+	if sp.OrderItemID == nil || orders[0].Items[0].Received != 1 {
+		t.Errorf("relink: %+v, received %d", sp.OrderItemID, orders[0].Items[0].Received)
+	}
+	// "Not coming": the quantity drops to what arrived.
+	c.do("PATCH", "/api/order-items/"+itoa(orders[0].Items[0].ID), map[string]any{"qty": 0}, &orders)
+	if it := orders[0].Items[0]; it.Qty != 1 || it.Pending != 0 {
+		t.Errorf("drop remaining: %+v", it)
+	}
+}
+
+func TestParseInvoice(t *testing.T) {
+	o := ParseInvoice(`Order No: US5512345678   2026-12-01
+PLA Basic - Black (10101) / Refill / 1 kg
+SKU: A00-K0-1.75-1000-SPLFREE
+Qty: 2   $15.99   $31.98
+
+Bambu PLA Matte
+Matte Terracotta (11203) / Filament with spool / 1kg
+x 1
+$19.99
+
+PETG HF - Gray (33101) / Refill / 1 kg  × 3  $53.97
+Shipping $4.99`)
+	if o.OrderNo != "US5512345678" || o.OrderedAt != "2026-12-01" || len(o.Items) != 3 {
+		t.Fatalf("header/items: %+v", o)
+	}
+	want := []OrderItem{
+		{Product: "PLA Basic", Name: "Black", ColorCode: "10101", Code: "A00-K0", SKU: "A00-K0-1.75-1000-SPLFREE", Form: "refill", NominalG: 1000, UnitCostCents: 1599, Qty: 2},
+		{Product: "PLA Matte", Name: "Matte Terracotta", ColorCode: "11203", Form: "spool", NominalG: 1000, UnitCostCents: 1999, Qty: 1},
+		{Product: "PETG HF", Name: "Gray", ColorCode: "33101", Form: "refill", NominalG: 1000, UnitCostCents: 1799, Qty: 3},
+	}
+	for i, w := range want {
+		if o.Items[i] != w {
+			t.Errorf("item %d:\n got  %+v\n want %+v", i, o.Items[i], w)
+		}
+	}
+	if got := ParseInvoice("nothing useful"); len(got.Items) != 0 {
+		t.Errorf("junk parsed: %+v", got)
+	}
+}

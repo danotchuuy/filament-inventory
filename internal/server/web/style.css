@@ -20,6 +20,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 20px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
 .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+textarea { width: 100%; resize: vertical; }
 input, select, button, textarea { font: inherit; color: var(--text); background: var(--panel);
   border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; }
 input[type=color] { padding: 2px; height: 36px; width: 56px; }
