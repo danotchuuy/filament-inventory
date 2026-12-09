@@ -1,0 +1,16 @@
+services:
+  filament-inventory:
+    image: danotchuuy/filament-inventory:latest
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - filament-data:/data
+    environment:
+      # Optional shared secret the station must send. Set the same value as
+      # STATION_TOKEN in firmware/include/config.h.
+      STATION_TOKEN: ""
+
+volumes:
+  filament-data:

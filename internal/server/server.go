@@ -1,0 +1,612 @@
+// Package server is the inventory HTTP API and web page.
+package server
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/danotchuuy/filament-inventory/internal/bambu"
+)
+
+//go:embed web
+var webFS embed.FS
+
+type Server struct {
+	store *Store
+	token string
+
+	mu   sync.Mutex // serialises scans so two stations cannot claim one slot
+	last *ScanResult
+}
+
+func New(store *Store, stationToken string) *Server {
+	return &Server{store: store, token: stationToken}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(webFS, "web")
+	mux.Handle("GET /", http.FileServer(http.FS(static)))
+
+	mux.HandleFunc("POST /api/station/scan", s.handleStationScan)
+	mux.HandleFunc("GET /api/station/last", s.handleLast)
+	mux.HandleFunc("POST /api/sim/scan", s.handleSimScan)
+
+	mux.HandleFunc("GET /api/spools", s.handleSpools)
+	mux.HandleFunc("GET /api/spools/{id}", s.handleSpool)
+	mux.HandleFunc("PATCH /api/spools/{id}", s.handlePatchSpool)
+	mux.HandleFunc("POST /api/spools/{id}/move", s.handleMove)
+	mux.HandleFunc("DELETE /api/spools/{id}", s.handleDeleteSpool)
+
+	mux.HandleFunc("GET /api/racks", s.handleRacks)
+	mux.HandleFunc("POST /api/racks", s.handleAddRack)
+	mux.HandleFunc("DELETE /api/racks/{id}", s.handleDeleteRack)
+
+	mux.HandleFunc("GET /api/filaments", s.handleFilaments)
+	mux.HandleFunc("GET /api/find", s.handleFind)
+	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, status int, format string, args ...any) {
+	writeJSON(w, status, map[string]string{"error": fmt.Sprintf(format, args...)})
+}
+
+func failErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrNotFound) {
+		fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	log.Printf("error: %v", err)
+	fail(w, http.StatusInternalServerError, "%v", err)
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, "bad JSON: %v", err)
+		return false
+	}
+	return true
+}
+
+func pathID(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id
+}
+
+// ---- scanning ----
+
+// ScanResult is what the station shows after a scan.
+type ScanResult struct {
+	Spool    *Spool `json:"spool"`
+	New      bool   `json:"new"`
+	Weighed  bool   `json:"weighed"`
+	Location string `json:"location"` // empty when no slot is free
+	Message  string `json:"message"`
+	At       string `json:"at"`
+}
+
+// guessForm decides whether a first-seen roll is a bare refill. A full
+// refill weighs about nominal + refill core; anything else is taken to be
+// on a spool. A part-used spool can land in the same window, so the web
+// page lets the user correct it.
+func guessForm(nominal int, gross *int, st Settings) string {
+	if gross == nil || nominal == 0 {
+		return "spool"
+	}
+	if d := *gross - (nominal + st.TareRefillG); d >= -50 && d <= 50 {
+		return "refill"
+	}
+	return "spool"
+}
+
+func (s *Server) scan(dump []byte, gross *int) (*ScanResult, error) {
+	tag, err := bambu.Parse(dump)
+	if err != nil {
+		return nil, badRequest{err}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, err := s.store.Settings()
+	if err != nil {
+		return nil, err
+	}
+	id, created, err := s.store.UpsertTag(tag, guessForm(tag.NominalG, gross, st))
+	if err != nil {
+		return nil, err
+	}
+	if gross != nil {
+		if err := s.store.RecordWeight(id, *gross); err != nil {
+			return nil, err
+		}
+	}
+	sp, err := s.store.Spool(id)
+	if err != nil {
+		return nil, err
+	}
+	if sp.Loc == nil {
+		if _, err := s.store.AssignSlot(id, sp.Form); err != nil {
+			return nil, err
+		}
+		if sp, err = s.store.Spool(id); err != nil {
+			return nil, err
+		}
+	}
+	res := &ScanResult{Spool: sp, New: created, Weighed: gross != nil, Location: sp.Location, At: now()}
+	switch {
+	case sp.Loc == nil:
+		res.Message = "No free " + sp.Form + " slot. Add a rack on the web page."
+	case created:
+		res.Message = "New " + sp.Form + " registered"
+	default:
+		res.Message = "Known " + sp.Form
+	}
+	s.last = res
+	return res, nil
+}
+
+type badRequest struct{ error }
+
+func (s *Server) writeScan(w http.ResponseWriter, res *ScanResult, err error) {
+	var br badRequest
+	if errors.As(err, &br) {
+		fail(w, http.StatusUnprocessableEntity, "%v", br.error)
+		return
+	}
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
+	if s.token != "" {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+			fail(w, http.StatusUnauthorized, "bad station token")
+			return
+		}
+	}
+	var req struct {
+		Blocks  string   `json:"blocks"`   // hex of the tag's blocks from block 0
+		WeightG *float64 `json:"weight_g"` // gross scale reading; omit when not weighed
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	dump, err := hex.DecodeString(req.Blocks)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "blocks is not hex")
+		return
+	}
+	var gross *int
+	if req.WeightG != nil && *req.WeightG >= 0 && *req.WeightG < 20000 {
+		g := int(*req.WeightG + 0.5)
+		gross = &g
+	}
+	res, err := s.scan(dump, gross)
+	s.writeScan(w, res, err)
+}
+
+func (s *Server) handleLast(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	writeJSON(w, http.StatusOK, s.last)
+}
+
+// handleSimScan stands in for the hardware: it builds a tag dump from a
+// few fields and runs it through the same path a real scan takes.
+func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TrayUID  string `json:"tray_uid"` // blank makes a new spool
+		Detail   string `json:"detail"`
+		ColorHex string `json:"color_hex"` // RRGGBB or RRGGBBAA
+		NominalG int    `json:"nominal_g"`
+		GrossG   *int   `json:"gross_g"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.TrayUID == "" {
+		b := make([]byte, 16)
+		rand.Read(b)
+		req.TrayUID = hex.EncodeToString(b)
+	}
+	if req.ColorHex == "" {
+		req.ColorHex = "00ae42"
+	}
+	if len(req.ColorHex) == 6 {
+		req.ColorHex += "ff"
+	}
+	if req.Detail == "" {
+		req.Detail = "PLA Basic"
+	}
+	if req.NominalG == 0 {
+		req.NominalG = 1000
+	}
+	material, _, _ := strings.Cut(req.Detail, " ")
+	dump, err := bambu.Encode(bambu.Tag{
+		TagUID: req.TrayUID[:min(8, len(req.TrayUID))], TrayUID: req.TrayUID,
+		Material: material, Detail: req.Detail, ColorHex: strings.ToLower(req.ColorHex),
+		NominalG: req.NominalG, DiameterMM: 1.75, LengthM: req.NominalG * 330 / 1000,
+		DryTempC: 55, DryHours: 8, BedTempC: 60, HotendMinC: 190, HotendMaxC: 230,
+		ProducedAt: time.Now().Format("2006-01-02 15:04"),
+	})
+	if err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	res, err := s.scan(dump, req.GrossG)
+	s.writeScan(w, res, err)
+}
+
+// ---- spools ----
+
+func (s *Server) handleSpools(w http.ResponseWriter, r *http.Request) {
+	where := `WHERE p.archived = 0`
+	if r.URL.Query().Get("archived") == "1" {
+		where = `WHERE p.archived = 1`
+	}
+	l, err := s.store.Spools(where)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+func sameFilament(a, b *Spool) bool {
+	return strings.EqualFold(a.Detail, b.Detail) && a.ColorHex == b.ColorHex
+}
+
+func (s *Server) handleSpool(w http.ResponseWriter, r *http.Request) {
+	sp, err := s.store.Spool(pathID(r))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	hist, err := s.store.Weighings(sp.ID)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	all, err := s.store.Spools(`WHERE p.archived = 0 AND p.id <> ?`, sp.ID)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	same := []Spool{}
+	for i := range all {
+		if sameFilament(sp, &all[i]) {
+			same = append(same, all[i])
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spool": sp, "weighings": hist, "same_filament": same})
+}
+
+func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	old, err := s.store.Spool(id)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	var req struct {
+		ColorName     *string         `json:"color_name"`
+		Note          *string         `json:"note"`
+		Form          *string         `json:"form"`
+		Archived      *bool           `json:"archived"`
+		GrossG        *int            `json:"gross_g"`
+		TareOverrideG json.RawMessage `json:"tare_override_g"` // number, or null to clear
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var errs []error
+	do := func(q string, args ...any) { errs = append(errs, s.store.Exec(q, append(args, now(), id)...)) }
+	if req.ColorName != nil {
+		do(`UPDATE spools SET color_name=?, updated_at=? WHERE id=?`, strings.TrimSpace(*req.ColorName))
+	}
+	if req.Note != nil {
+		do(`UPDATE spools SET note=?, updated_at=? WHERE id=?`, *req.Note)
+	}
+	if len(req.TareOverrideG) > 0 {
+		var n *int
+		if err := json.Unmarshal(req.TareOverrideG, &n); err != nil || (n != nil && (*n < 0 || *n > 5000)) {
+			fail(w, http.StatusBadRequest, "tare_override_g must be 0-5000 or null")
+			return
+		}
+		do(`UPDATE spools SET tare_override_g=?, updated_at=? WHERE id=?`, n)
+	}
+	if req.GrossG != nil {
+		if *req.GrossG < 0 || *req.GrossG > 20000 {
+			fail(w, http.StatusBadRequest, "gross_g out of range")
+			return
+		}
+		errs = append(errs, s.store.RecordWeight(id, *req.GrossG))
+	}
+	if req.Form != nil && *req.Form != old.Form {
+		if *req.Form != "spool" && *req.Form != "refill" {
+			fail(w, http.StatusBadRequest, "form must be spool or refill")
+			return
+		}
+		// A refill loaded onto a spool (or the reverse) belongs in the other
+		// kind of rack, so give up the old slot and take a new one.
+		do(`UPDATE spools SET form=?, slot_id=NULL, updated_at=? WHERE id=?`, *req.Form)
+		if !old.Archived {
+			_, err := s.store.AssignSlot(id, *req.Form)
+			errs = append(errs, err)
+		}
+	}
+	if req.Archived != nil {
+		if *req.Archived {
+			do(`UPDATE spools SET archived=1, slot_id=NULL, updated_at=? WHERE id=?`)
+		} else {
+			do(`UPDATE spools SET archived=0, updated_at=? WHERE id=?`)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		failErr(w, err)
+		return
+	}
+	sp, err := s.store.Spool(id)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sp)
+}
+
+func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	sp, err := s.store.Spool(id)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	var req struct {
+		SlotID *int64 `json:"slot_id"` // null to take it off the racks
+		Auto   bool   `json:"auto"`    // first free slot of the right kind
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req.Auto {
+		if err := s.store.SetSlot(id, nil); err != nil {
+			failErr(w, err)
+			return
+		}
+		ok, err := s.store.AssignSlot(id, sp.Form)
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		if !ok {
+			fail(w, http.StatusConflict, "no free %s slot", sp.Form)
+			return
+		}
+	} else if err := s.store.SetSlot(id, req.SlotID); err != nil {
+		fail(w, http.StatusConflict, "that slot is taken or does not exist")
+		return
+	}
+	sp, err = s.store.Spool(id)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sp)
+}
+
+func (s *Server) handleDeleteSpool(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.Exec(`DELETE FROM spools WHERE id=?`, pathID(r)); err != nil {
+		failErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- racks ----
+
+func (s *Server) handleRacks(w http.ResponseWriter, r *http.Request) {
+	l, err := s.store.Racks()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+func (s *Server) handleAddRack(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name  string   `json:"name"`
+		Kind  string   `json:"kind"`
+		Sides []string `json:"sides"`
+		Rows  int      `json:"rows"`
+		Cols  int      `json:"slots_per_row"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	sides := []string{}
+	for _, sd := range req.Sides {
+		if sd = strings.TrimSpace(sd); sd != "" {
+			sides = append(sides, sd)
+		}
+	}
+	if len(sides) == 0 {
+		sides = []string{""} // a rack with one face needs no side label
+	}
+	switch {
+	case req.Name == "":
+		fail(w, http.StatusBadRequest, "name is required")
+	case req.Kind != "spool" && req.Kind != "refill":
+		fail(w, http.StatusBadRequest, "kind must be spool or refill")
+	case req.Rows < 1 || req.Rows > 50 || req.Cols < 1 || req.Cols > 50 || len(sides) > 8:
+		fail(w, http.StatusBadRequest, "rows and slots per row must be 1-50, with at most 8 sides")
+	default:
+		if err := s.store.AddRack(req.Name, req.Kind, sides, req.Rows, req.Cols); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				fail(w, http.StatusConflict, "a rack named %q already exists", req.Name)
+				return
+			}
+			failErr(w, err)
+			return
+		}
+		s.handleRacks(w, r)
+	}
+}
+
+func (s *Server) handleDeleteRack(w http.ResponseWriter, r *http.Request) {
+	// Slots cascade; spools that were in them become unplaced.
+	if err := s.store.Exec(`DELETE FROM racks WHERE id=?`, pathID(r)); err != nil {
+		failErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- finding filament ----
+
+type Filament struct {
+	Detail    string `json:"detail"`
+	ColorHex  string `json:"color_hex"`
+	ColorName string `json:"color_name"`
+	Spools    int    `json:"spools"`
+	Refills   int    `json:"refills"`
+	TotalG    int    `json:"total_g"` // weighed stock only
+}
+
+func (s *Server) handleFilaments(w http.ResponseWriter, r *http.Request) {
+	all, err := s.store.Spools(`WHERE p.archived = 0`)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	idx := map[string]*Filament{}
+	out := []*Filament{}
+	for _, sp := range all {
+		k := strings.ToLower(sp.Detail) + "|" + sp.ColorHex
+		f := idx[k]
+		if f == nil {
+			f = &Filament{Detail: sp.Detail, ColorHex: sp.ColorHex, ColorName: sp.ColorName}
+			idx[k] = f
+			out = append(out, f)
+		}
+		if sp.Form == "refill" {
+			f.Refills++
+		} else {
+			f.Spools++
+		}
+		if sp.RemainingG != nil {
+			f.TotalG += *sp.RemainingG
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleFind answers "do I have N grams of this filament, and where".
+func (s *Server) handleFind(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	grams, _ := strconv.Atoi(q.Get("grams"))
+	want := &Spool{Detail: q.Get("detail"), ColorHex: q.Get("color")}
+	all, err := s.store.Spools(`WHERE p.archived = 0`)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	enough, short, refills, unweighed := []Spool{}, []Spool{}, []Spool{}, []Spool{}
+	total, refillEnough := 0, false
+	for _, sp := range all {
+		if !sameFilament(want, &sp) {
+			continue
+		}
+		if sp.RemainingG == nil {
+			unweighed = append(unweighed, sp)
+			continue
+		}
+		total += *sp.RemainingG
+		switch {
+		case sp.Form == "refill":
+			refills = append(refills, sp)
+			refillEnough = refillEnough || *sp.RemainingG >= grams
+		case *sp.RemainingG >= grams:
+			enough = append(enough, sp)
+		default:
+			short = append(short, sp)
+		}
+	}
+	// Offer the emptiest spool that still covers the job first, so part-used
+	// spools get finished before a fuller one is started.
+	sort.Slice(enough, func(i, j int) bool { return *enough[i].RemainingG < *enough[j].RemainingG })
+	sort.Slice(short, func(i, j int) bool { return *short[i].RemainingG > *short[j].RemainingG })
+	verdict := "no"
+	switch {
+	case len(enough) > 0:
+		verdict = "yes"
+	case refillEnough:
+		verdict = "refill" // no loaded spool covers it, but a refill does
+	case total >= grams && total > 0:
+		verdict = "split" // only by changing rolls mid-print
+	case len(unweighed) > 0:
+		verdict = "unknown"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"grams": grams, "verdict": verdict, "total_g": total,
+		"enough": enough, "short": short, "refills": refills, "unweighed": unweighed,
+	})
+}
+
+// ---- settings ----
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	st, err := s.store.Settings()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	var st Settings
+	if !readJSON(w, r, &st) {
+		return
+	}
+	if st.TareSpoolG < 0 || st.TareSpoolG > 5000 || st.TareRefillG < 0 || st.TareRefillG > 5000 {
+		fail(w, http.StatusBadRequest, "tare weights must be 0-5000 g")
+		return
+	}
+	if err := s.store.SaveSettings(st); err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}

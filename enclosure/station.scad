@@ -1,0 +1,272 @@
+// Filament station enclosure.
+//
+// Four printed parts:
+//   base      tray holding the load cell, tag reader, ESP32 and HX711
+//   platform  round plate the spool lies on, bolted to the load cell's free end
+//   spacer    block between the load cell and the platform
+//   cover     sloped lid over the front bay, holding the display and a button
+//
+// The spool lies flat on the platform, centred by the hub boss. The reader sits
+// under the platform, fixed to the base so it does not load the scale. Turn
+// the spool until its tag passes over the ring mark on the platform.
+//
+// Origin: platform centre, z = 0 at the underside of the base. Front is -y.
+// Every dimension below is a parameter; the part sizes are typical values for
+// generic modules, so MEASURE YOUR OWN PARTS before printing.
+
+part = "assembly"; // "assembly", "base", "platform", "spacer", "cover"
+
+/* [Shell] */
+wall = 2.4;
+floor_t = 3;
+corner_r = 6;
+zone = 170;        // outer width, and depth of the part under the platform
+bay_d = 70;        // outer depth of the front bay under the cover
+bay_wall_h = 10;   // height of the base walls around the front bay
+fit = 0.25;        // clearance between mating printed parts
+
+/* [Bar load cell, 5 kg type] */
+lc_len = 80;
+lc_w = 12.7;
+lc_h = 12.7;
+lc_hole_inset = 5;   // end of bar to first hole
+lc_hole_pitch = 15;  // between the two holes at each end
+lc_mount_len = 25;   // length of bar clamped at each end
+lc_bolt_d = 5.5;     // clearance for M5; also passes M4
+lc_head_d = 10.5;    // head clearance, base (socket head) and platform (countersunk)
+lc_head_h = 5.5;     // counterbore depth in the base
+pillar_h = 10;       // lifts the bar off the floor; sets the room for the ESP32
+spacer_h = 4;
+
+/* [Platform] */
+plat_d = 160;
+plate_t = 5;
+hub_d = 52;        // centring boss for the spool's hub hole; 0 for none
+hub_h = 8;
+
+/* [Tag reader: PN532 module] */
+tag_radius = 40;   // spool centre to tag centre. MEASURE THIS on a spool.
+reader_w = 42.7;   // along x
+reader_d = 40.4;   // along y
+reader_t = 1.8;    // pocket depth (board thickness)
+reader_gap = 2.5;  // board top to platform underside
+reader_ledge = 2;  // lip the board rests on
+reader_slot = 16;  // opening for the header and wires, on the +x side
+
+/* [ESP32-S3 dev board] */
+esp_w = 25.5;
+esp_l = 69;
+esp_x = 62;        // board centre line; USB end sits against the back wall
+usb_w = 24;        // back wall opening, wide enough for two ports
+usb_h = 9;
+usb_z = 11.5;      // floor to port centre, with the board standing on its pins
+cradle_h = 5;
+
+/* [HX711 board] */
+hx_w = 34;
+hx_d = 21;
+hx_x = -58;
+hx_y = 60;
+
+/* [Cover and display: 2" ST7789 module, landscape] */
+cover_t = 2;
+cover_front_z = 14;  // top of the cover at its front edge
+cover_flat = 16;     // flat strip at the back, under the spool's overhang
+lip_t = 1.6;
+lip_h = 4;
+disp_x = -22;        // display centre across the cover
+disp_pcb_w = 58;
+disp_pcb_h = 35;
+disp_win_w = 41.8;   // visible area plus margin
+disp_win_h = 31.6;
+disp_win_dx = 0;     // window offset from the board centre
+disp_win_dy = 0;
+disp_header_side = 1; // 1: header pins on the +x short edge, -1: on -x
+frame_h = 5;
+button_d = 12.2;     // panel push button; 0 for none
+button_x = 48;
+notch_x = -55;       // wire pass between the bays
+notch_w = 16;
+
+$fn = 64;
+
+// ---- derived ----
+depth = zone + bay_d;
+yc = -bay_d / 2;                       // centre of the whole base in y
+yf = -zone / 2 - bay_d;                // front face
+y_div = -zone / 2;                     // centre line of the divider wall
+yb = y_div - wall / 2 - fit;           // back face of the cover
+z_bar0 = floor_t + pillar_h;
+z_bar1 = z_bar0 + lc_h;
+z_plate0 = z_bar1 + spacer_h;
+z_wall = z_plate0 - 2;                 // base walls stop short of the platform
+cover_back_z = z_plate0;
+reader_x = 0;
+reader_y = -tag_radius;
+z_reader = z_plate0 - reader_gap;
+r_in = max(corner_r - wall, 0.5);
+bay_in_d = bay_d - 1.5 * wall;
+bay_in_yc = (yf + wall + y_div - wall / 2) / 2;
+slope_y1 = yb - cover_flat;
+slope_a = atan2(cover_back_z - cover_front_z, slope_y1 - yf);
+slope_ym = (yf + slope_y1) / 2;
+slope_zm = (cover_front_z + cover_back_z) / 2;
+
+echo(str("Base footprint: ", zone, " x ", depth, " mm, platform top at z = ", z_plate0 + plate_t));
+
+module rr2(w, d, r) { offset(r) square([w - 2 * r, d - 2 * r], center = true); }
+module rrect(w, d, r, h) { linear_extrude(h) rr2(w, d, r); }
+module lc_holes_at(x_end, dir) {
+  for (dx = [lc_hole_inset, lc_hole_inset + lc_hole_pitch]) translate([x_end + dir * dx, 0, 0]) children();
+}
+
+// ---------------- base ----------------
+module reader_pedestal() {
+  rw = reader_w + 0.4; rd = reader_d + 0.4; rim = 1.8;
+  difference() {
+    translate([reader_x - rw / 2 - rim, reader_y - rd / 2 - rim, 0]) cube([rw + 2 * rim, rd + 2 * rim, z_reader]);
+    translate([reader_x - rw / 2, reader_y - rd / 2, z_reader - reader_t]) cube([rw, rd, reader_t + 1]);
+    translate([reader_x - rw / 2 + reader_ledge, reader_y - rd / 2 + reader_ledge, floor_t])
+      cube([rw - 2 * reader_ledge, rd - 2 * reader_ledge, 100]);
+    translate([reader_x, reader_y - reader_slot / 2, floor_t]) cube([rw, reader_slot, 100]);
+  }
+}
+
+module cradle(x0, y0, w, d, open_back = false) {
+  ct = 1.6;
+  difference() {
+    translate([x0 - ct, y0 - ct, 0]) cube([w + 2 * ct, d + (open_back ? ct : 2 * ct), floor_t + cradle_h]);
+    translate([x0, y0, floor_t]) cube([w, d + (open_back ? 1 : 0), 100]);
+  }
+}
+
+module base() {
+  esp_y1 = zone / 2 - wall;
+  difference() {
+    union() {
+      difference() {
+        translate([0, yc, 0]) rrect(zone, depth, corner_r, z_wall);
+        translate([0, yc, floor_t]) rrect(zone - 2 * wall, depth - 2 * wall, r_in, z_wall);
+      }
+      translate([-zone / 2 + wall / 2, y_div - wall / 2, 0]) cube([zone - wall, wall, z_wall]); // divider
+      translate([-lc_len / 2, -lc_w / 2 - 2, 0]) cube([lc_mount_len, lc_w + 4, z_bar0]);      // load cell pillar
+      reader_pedestal();
+      cradle(esp_x - esp_w / 2 - 0.5, esp_y1 - esp_l - 0.5, esp_w + 1, esp_l + 0.5, open_back = true);
+      cradle(hx_x - hx_w / 2 - 0.3, hx_y - hx_d / 2 - 0.3, hx_w + 0.6, hx_d + 0.6);
+    }
+    // front bay walls are low; the cover stands on them
+    translate([-zone, yf - 1, bay_wall_h]) cube([2 * zone, bay_d - wall / 2 + 1, 100]);
+    // wire pass through the divider
+    translate([notch_x - notch_w / 2, y_div - wall, floor_t + 4]) cube([notch_w, 2 * wall, 100]);
+    // load cell bolts, from underneath
+    lc_holes_at(-lc_len / 2, 1) translate([0, 0, -1]) {
+      cylinder(d = lc_bolt_d, h = z_bar0 + 2);
+      cylinder(d = lc_head_d, h = lc_head_h + 1);
+    }
+    // USB opening in the back wall
+    translate([esp_x - usb_w / 2, esp_y1 - 1, floor_t + usb_z - usb_h / 2]) cube([usb_w, wall + 2, usb_h]);
+  }
+}
+
+// ---------------- platform and spacer ----------------
+module platform() {
+  cs_h = (lc_head_d - lc_bolt_d) / 2; // 90 degree countersink
+  difference() {
+    union() {
+      cylinder(d = plat_d, h = plate_t);
+      if (hub_d > 0) translate([0, 0, plate_t]) cylinder(d1 = hub_d, d2 = hub_d - 3, h = hub_h);
+    }
+    if (hub_d > 0) translate([0, 0, plate_t]) cylinder(d = hub_d - 9, h = hub_h + 1);
+    lc_holes_at(lc_len / 2, -1) {
+      translate([0, 0, -1]) cylinder(d = lc_bolt_d, h = plate_t + 2);
+      translate([0, 0, plate_t - cs_h]) cylinder(d1 = lc_bolt_d, d2 = lc_head_d, h = cs_h + 0.01);
+      translate([0, 0, plate_t]) cylinder(d = lc_head_d, h = hub_h + 1);
+    }
+    // ring groove marking where the tag has to sit
+    translate([reader_x, reader_y, plate_t - 0.4]) difference() {
+      cylinder(d = 32, h = 1);
+      translate([0, 0, -1]) cylinder(d = 29.6, h = 3);
+    }
+  }
+}
+
+module spacer() {
+  difference() {
+    translate([lc_len / 2 - lc_mount_len, -lc_w / 2 - 2, 0]) cube([lc_mount_len, lc_w + 4, spacer_h]);
+    lc_holes_at(lc_len / 2, -1) translate([0, 0, -1]) cylinder(d = lc_bolt_d, h = spacer_h + 2);
+  }
+}
+
+// ---------------- cover ----------------
+// Side profile in (y, z); ext pushes the open bottom edge further down.
+module cover_profile(ext = 0) {
+  polygon([[yf, bay_wall_h - ext], [yf, cover_front_z], [slope_y1, cover_back_z],
+           [yb, cover_back_z], [yb, bay_wall_h - ext]]);
+}
+module cover_outer() {
+  intersection() {
+    translate([-zone / 2, 0, 0]) rotate([90, 0, 90]) linear_extrude(zone) cover_profile();
+    translate([0, yc, 0]) rrect(zone, depth, corner_r, 200);
+  }
+}
+module cover_cavity() {
+  intersection() {
+    translate([-zone / 2 + cover_t, 0, 0]) rotate([90, 0, 90]) linear_extrude(zone - 2 * cover_t)
+      offset(delta = -cover_t) cover_profile(ext = 10);
+    translate([0, yc, -50]) rrect(zone - 2 * cover_t, depth - 2 * cover_t, max(corner_r - cover_t, 0.5), 300);
+  }
+}
+module on_slope(x) { translate([x, slope_ym, slope_zm]) rotate([slope_a, 0, 0]) children(); }
+
+module cover() {
+  lip_w = zone - 2 * wall - 2 * fit;
+  lip_d = bay_in_d - 2 * fit;
+  pw = disp_pcb_w + 0.4; ph = disp_pcb_h + 0.4; ft = 1.6;
+  difference() {
+    union() {
+      difference() { cover_outer(); cover_cavity(); }
+      // lip that drops inside the base walls, tied to the cover's walls
+      intersection() {
+        translate([0, bay_in_yc, bay_wall_h - lip_h]) linear_extrude(lip_h + 3) difference() {
+          translate([0, yc - bay_in_yc]) rr2(zone, depth, corner_r);
+          rr2(lip_w - 2 * lip_t, lip_d - 2 * lip_t, max(r_in - lip_t, 0.5));
+        }
+        union() {
+          cover_outer();
+          translate([0, bay_in_yc, bay_wall_h - lip_h]) linear_extrude(lip_h + 0.01) rr2(lip_w, lip_d, r_in);
+        }
+      }
+      // three-sided frame that locates the display board behind its window
+      intersection() {
+        on_slope(disp_x) translate([0, 0, -cover_t - frame_h]) difference() {
+          translate([-pw / 2 - ft, -ph / 2 - ft, 0]) cube([pw + 2 * ft, ph + 2 * ft, frame_h + 0.5]);
+          translate([-pw / 2, -ph / 2, -1]) cube([pw, ph, frame_h + 3]);
+          translate([disp_header_side > 0 ? pw / 2 - 1 : -pw / 2 - ft - 1, -ph / 2, -1]) cube([ft + 2, ph, frame_h + 3]);
+        }
+        cover_outer();
+      }
+    }
+    on_slope(disp_x) translate([disp_win_dx, disp_win_dy, 0]) cube([disp_win_w, disp_win_h, 4 * cover_t], center = true);
+    if (button_d > 0) on_slope(button_x) cylinder(d = button_d, h = 30, center = true);
+    // wire pass, matching the notch in the divider
+    translate([notch_x - notch_w / 2, yb - 7, bay_wall_h - lip_h - 1]) cube([notch_w, 8, lip_h + 13]);
+  }
+}
+
+// ---------------- output ----------------
+if (part == "base") base();
+else if (part == "platform") platform();
+else if (part == "spacer") spacer();
+else if (part == "cover") cover();
+else {
+  color("silver") base();
+  color("dimgray") translate([-lc_len / 2, -lc_w / 2, z_bar0]) cube([lc_len, lc_w, lc_h]); // load cell
+  color("orange") translate([0, 0, z_bar1]) spacer();
+  color("white", 0.85) translate([0, 0, z_plate0]) platform();
+  color("silver") cover();
+  // spool outline, 200 mm across and 67 mm wide
+  %translate([0, 0, z_plate0 + plate_t]) difference() {
+    cylinder(d = 200, h = 67);
+    translate([0, 0, -1]) cylinder(d = 55, h = 69);
+  }
+}
