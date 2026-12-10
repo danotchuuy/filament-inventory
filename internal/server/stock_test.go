@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"github.com/danotchuuy/filament-inventory/internal/makerworld"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -304,5 +305,30 @@ func TestColorNames(t *testing.T) {
 		if got := ColorName(hex); got != want {
 			t.Errorf("ColorName(%s) = %q, want %q", hex, got, want)
 		}
+	}
+}
+
+func TestExactMatching(t *testing.T) {
+	g := 1250
+	charcoal := Spool{ID: 1, Form: "spool", Material: "PLA", Detail: "PLA Matte", VariantID: "A01-K1", ColorHex: "3b3b3bff", NominalG: 1000, GrossG: &g, RemainingG: &g}
+	black := Spool{ID: 2, Form: "spool", Material: "PLA", Detail: "PLA Basic", VariantID: "A00-K0", ColorHex: "000000ff", NominalG: 1000, GrossG: &g, RemainingG: &g}
+	kit := &KitRef{KitFilament: makerworld.KitFilament{Code: "A00-K0"}}
+
+	// Close matching: a similar colour of the same material covers it.
+	if r := planRequirement("PLA", "000000", 200, kit, []Spool{charcoal}, false); r.Status != "yes" || r.ShortG != 0 || len(r.Matches) != 1 {
+		t.Errorf("close: %s short %d, %d matches", r.Status, r.ShortG, len(r.Matches))
+	}
+	// Exact matching: it does not, but it is offered as a near miss.
+	r := planRequirement("PLA", "000000", 200, kit, []Spool{charcoal}, true)
+	if r.Status != "missing" || r.ShortG != 200 || len(r.Matches) != 0 || len(r.Near) != 1 || r.Near[0].Detail != "PLA Matte" {
+		t.Errorf("exact, near miss only: %s short %d, %+v", r.Status, r.ShortG, r.Near)
+	}
+	// The kit's own filament counts either way.
+	if r := planRequirement("PLA", "000000", 200, kit, []Spool{charcoal, black}, true); r.Status != "yes" || r.Matches[0].Closeness != "exact" || len(r.Near) != 1 {
+		t.Errorf("exact with the real roll: %s %+v", r.Status, r.Matches)
+	}
+	// With no named filament, exact still accepts a close colour, not a similar one.
+	if r := planRequirement("PLA", "020202", 200, nil, []Spool{black, charcoal}, true); r.Status != "yes" || len(r.Matches) != 1 || len(r.Near) != 1 {
+		t.Errorf("exact without a kit: %s %d matches %d near", r.Status, len(r.Matches), len(r.Near))
 	}
 }

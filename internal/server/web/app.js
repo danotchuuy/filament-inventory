@@ -213,8 +213,12 @@ const kitName = k => {
 };
 const link = (url, text) => /^https:\/\//.test(url || '') ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
 const rollsFor = g => { const n = Math.ceil(g / 1000); return `${n} × 1 kg roll${n > 1 ? 's' : ''}`; };
+// How strictly stock is matched to what a model calls for; remembered between visits.
+const matchMode = () => localStorage.getItem('modelMatch') === 'close' ? 'close' : 'exact';
+
 async function loadModel() {
   let path = 'makerworld?url=' + encodeURIComponent(modelState.url);
+  path += '&match=' + matchMode();
   if (modelState.profiles) path += '&profiles=' + modelState.profiles.join(',');
   modelState.data = await api('GET', path);
   modelState.profiles = modelState.data.profiles.filter(p => p.selected).map(p => p.id);
@@ -228,8 +232,9 @@ function modelResult(d) {
     const m = r.matches[0];
     // A different filament of a similar colour is worth knowing about, but it is not the one asked for.
     const [cls, text] = r.status === 'yes' && m && m.closeness !== 'exact' && (r.kit || m.closeness === 'similar')
-      ? ['mid', `Only a ${m.closeness} colour in stock`] : label[r.status];
-    const detail = !m ? `Nothing within reach of this colour in ${esc(r.type)}`
+      ? ['mid', m.closeness === 'close' ? 'Close colour in stock' : 'Similar colour in stock'] : label[r.status];
+    const near = (r.near || []).slice(0, 3).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} <span class="muted">(${o.closeness} colour, ${o.have_g} g${o.use ? ', ' + where(o.use) : ''})</span>`).join('<br>');
+    const detail = !m ? (near ? `<span class="muted">Not the same filament, but near:</span><br>${near}` : `Nothing within reach of this colour in ${esc(r.type)}`)
       : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness === 'exact' ? 'the kit filament' : m.closeness + ' colour'}</span><br>` +
         (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left)</span>`
           : `<span class="muted">${m.have_g} g weighed across ${m.rolls.length} roll${m.rolls.length > 1 ? 's' : ''}</span>`);
@@ -238,7 +243,7 @@ function modelResult(d) {
     const calls = r.kit ? `${link(r.kit.url, kitName(r.kit))} <span class="muted">${esc(r.kit.code)} · #${esc(r.color_hex)}</span>`
       : `${esc(r.type)} <span class="muted">${esc(r.color_name)} #${esc(r.color_hex)}</span>`;
     return `<tr><td>${hexSw(r.color_hex)}${calls}</td>
-      <td class="num">${r.grams} g</td><td class="verdict ${cls}" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
+      <td class="num">${r.grams} g</td><td class="verdict ${cls} nowrap" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
       <td>${detail}${inc}${more ? `<div class="muted" style="margin-top:4px">Also: ${more}</div>` : ''}</td></tr>`;
   };
   const order = d.requirements.filter(r => r.short_g > 0);
@@ -270,7 +275,16 @@ function modelResult(d) {
 async function model() {
   main.innerHTML = `<div class="panel"><h2>Check a MakerWorld model</h2>
     <div class="row"><label style="flex:1;min-width:260px">Model link <input id="m-url" value="${esc(modelState.url)}" placeholder="https://makerworld.com/en/models/..."></label>
-    <button class="primary" id="m-go">Check</button></div></div><div id="m-out"></div>`;
+    <label>Match stock by <select id="m-match">
+      <option value="exact" title="Only the filament the model names counts; for colours with no named filament, only a close colour">Exact filament</option>
+      <option value="close" title="A close or similar colour of the same material also counts">Close colour</option></select></label>
+    <button class="primary" id="m-go">Check</button></div>
+    <p class="muted" style="margin:8px 0 0">Exact counts only the filament the model names (or, for a colour with no named filament, a close colour). Close also counts a similar colour of the same material, and leaves it off the order list.</p></div><div id="m-out"></div>`;
+  $('#m-match').value = matchMode();
+  $('#m-match').onchange = guard(async e => {
+    localStorage.setItem('modelMatch', e.target.value);
+    if (modelState.data) { await loadModel(); show(); }
+  });
   const show = () => {
     const d = modelState.data;
     if (!d) return;

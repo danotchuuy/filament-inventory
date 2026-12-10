@@ -84,6 +84,7 @@ type Requirement struct {
 	Status    string       `json:"status"`  // best match's status, "incoming", or "missing"
 	ShortG    int          `json:"short_g"` // still to buy, after stock and rolls already on order
 	Matches   []StockMatch `json:"matches"`
+	Near      []StockMatch `json:"near"` // exact matching only: near colours in stock that were not counted
 	Incoming  []Incoming   `json:"incoming"`
 }
 
@@ -193,9 +194,13 @@ func rollStatus(rolls []Spool, grams int) (status string, haveG int, use *Spool)
 // filament, rolls carrying its code are the exact match and come first;
 // other rolls of the same material and a near colour are offered as
 // substitutes.
-func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool) Requirement {
+//
+// With exactOnly, only the real thing counts as stock: the kit's own
+// filament when the model names one, else a close colour. Nearer misses are
+// still reported, as Near, so they can be offered as substitutes.
+func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool, exactOnly bool) Requirement {
 	req := Requirement{Type: typ, ColorHex: colorHex, ColorName: ColorName(colorHex + "ff"), Grams: grams,
-		Kit: kit, Status: "missing", ShortG: grams, Matches: []StockMatch{}}
+		Kit: kit, Status: "missing", ShortG: grams, Matches: []StockMatch{}, Near: []StockMatch{}}
 	groups := map[string]*StockMatch{}
 	for _, sp := range stock {
 		exact := kit != nil && hasCode(&sp, kit.Code)
@@ -223,8 +228,19 @@ func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool
 	}
 	for _, g := range groups {
 		g.Status, g.HaveG, g.Use = rollStatus(g.Rolls, grams)
+		if exactOnly && g.Closeness != "exact" && (kit != nil || g.Closeness != "close") {
+			req.Near = append(req.Near, *g)
+			continue
+		}
 		req.Matches = append(req.Matches, *g)
 	}
+	sort.Slice(req.Near, func(i, j int) bool {
+		a, b := req.Near[i], req.Near[j]
+		if a.DeltaE != b.DeltaE {
+			return a.DeltaE < b.DeltaE
+		}
+		return a.Detail+a.ColorHex < b.Detail+b.ColorHex
+	})
 	sort.Slice(req.Matches, func(i, j int) bool {
 		a, b := req.Matches[i], req.Matches[j]
 		if closeRank[a.Closeness] != closeRank[b.Closeness] {
@@ -499,7 +515,7 @@ func (s *Server) handleMakerworld(w http.ResponseWriter, r *http.Request) {
 			kit = &ref
 			paired[ref.SKU] = true
 		}
-		req := planRequirement(k.typ, k.color, int(math.Ceil(need[k])), kit, stock)
+		req := planRequirement(k.typ, k.color, int(math.Ceil(need[k])), kit, stock, q.Get("match") == "exact")
 		addIncoming(&req, orders)
 		reqs = append(reqs, req)
 	}
