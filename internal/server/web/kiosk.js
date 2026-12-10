@@ -33,16 +33,20 @@ function render() {
   if (!showing()) {
     $('#main').innerHTML = `<div class="idle">
       <div class="big">${data.mode === 'receive' ? 'Scan each new roll' : data.mode === 'checkout' ? 'Scan the roll you are taking' : 'Place a roll on the station'}</div>
-      <div class="tiles">${tile(data.waiting, 'waiting to be scanned')}${data.open_boxes ? tile(data.open_boxes, 'boxes being unpacked') : ''}${tile(data.in_printer, 'in the printer')}
+      <div class="tiles">${tile(data.waiting, 'waiting to be scanned')}${tile(data.open_boxes, 'boxes being unpacked')}${tile(data.in_printer, 'in the printer')}
         ${tile(data.to_order, 'to order', true)}${tile(data.needs_dry, 'need drying', true)}${tile(data.empty_spools, 'empty spools')}</div>
     </div>`;
     return;
   }
   const r = data.scan, s = r.spool;
-  let cls = '', big = esc(r.location), msg = esc(r.message);
-  if (s.archived) { cls = 'gone'; big = 'Archived'; msg = `${data.empty_spools} empty spool${data.empty_spools === 1 ? '' : 's'} on hand`; }
-  else if (s.in_printer) { cls = 'printer'; }
-  else if (!r.location) { cls = 'bad'; big = 'No free slot'; msg = 'Add a rack on the web page'; }
+  // The place is split over two lines so that each can be as large as the
+  // screen allows: the rack, then the row and slot.
+  const lines = (...l) => l.filter(Boolean).map(t => `<div>${esc(t)}</div>`).join('');
+  let cls = '', big = lines(r.location), msg = esc(r.message);
+  if (s.archived) { cls = 'gone'; big = lines('Archived'); msg = `${data.empty_spools} empty spool${data.empty_spools === 1 ? '' : 's'} on hand`; }
+  else if (s.in_printer) { cls = 'printer'; big = lines('In the printer', s.printer_slot); }
+  else if (s.loc) { big = lines(s.loc.rack + (s.loc.side ? ' · Side ' + s.loc.side : ''), `Row ${s.loc.row} · Slot ${s.loc.slot}`); }
+  else { cls = 'bad'; big = lines('No free slot'); msg = 'Add a rack on the web page'; }
   const empty = s.empty && !s.archived;
   $('#main').innerHTML = `
     <div class="roll"><span class="sw" style="background:${css(s.color_hex)}"></span>
@@ -55,7 +59,7 @@ function render() {
       ${s.archived ? '<button data-act="restore">Restore</button>' : `
         <button data-act="printer">${s.in_printer ? 'Back on the rack' : 'Take to the printer'}</button>
         <button data-act="dried">Dried today</button>
-        <button data-act="archive" class="${empty ? 'alert' : ''}">Archive${empty ? ' the empty roll' : ''}</button>`}
+        <button data-act="archive" class="${empty ? 'alert' : ''}">${empty ? 'Archive empty roll' : 'Archive'}</button>`}
       <button data-act="done" style="margin-left:auto">Done</button>
     </div>`;
   const patch = body => act(() => api('PATCH', 'spools/' + s.id, body));
@@ -66,7 +70,26 @@ function render() {
     done: () => { dismissedAt = r.at; render(); },
   };
   document.querySelectorAll('[data-act]').forEach(b => b.onclick = acts[b.dataset.act]);
+  fit();
 }
+
+// Makes the place as large as its box allows, whatever the screen and
+// however long the rack's name.
+function fit() {
+  const box = $('.where'), big = $('.where .big');
+  if (!box || !big || !box.clientHeight) return;
+  let size = Math.min(Math.floor(box.clientHeight * 0.46), 170);
+  big.style.fontSize = size + 'px';
+  while (size > 18 && (big.scrollWidth > box.clientWidth - 12 || box.scrollHeight > box.clientHeight)) {
+    size -= 2;
+    big.style.fontSize = size + 'px';
+  }
+}
+addEventListener('resize', fit);
+
+// A finger needs no pointer on the screen; a mouse gets it back.
+addEventListener('pointerdown', e => { if (e.pointerType === 'touch') document.body.classList.add('touch'); });
+addEventListener('pointermove', e => { if (e.pointerType === 'mouse') document.body.classList.remove('touch'); });
 
 async function act(fn) {
   touchedAt = Date.now();
@@ -85,5 +108,7 @@ async function poll() {
 }
 
 setInterval(poll, 1500);
-setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); if (data) render(); }, 5000);
+const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); if (data) render(); };
+setInterval(tick, 5000);
+tick();
 poll();
