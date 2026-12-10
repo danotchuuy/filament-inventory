@@ -367,3 +367,26 @@ func TestPairLargeKit(t *testing.T) {
 		t.Errorf("the colour no kit filament is near was tied to one")
 	}
 }
+
+func TestModelCost(t *testing.T) {
+	g, cost := 1250, 2000
+	black := Spool{ID: 2, Form: "spool", Material: "PLA", Detail: "PLA Basic", VariantID: "A00-K0", ColorHex: "000000ff", NominalG: 1000,
+		GrossG: &g, RemainingG: &g, CostCents: &cost}
+	kit := &KitRef{KitFilament: makerworld.KitFilament{Code: "A00-K0"}}
+	// From a roll in stock: 250 g of a 20.00 roll.
+	r := planRequirement("PLA", "000000", 250, kit, []Spool{black}, true)
+	if r.CostCents == nil || *r.CostCents != 500 || r.CostFrom != "stock" {
+		t.Errorf("stock cost: %v %q", r.CostCents, r.CostFrom)
+	}
+	// Nothing in stock: priced from the roll on order, which also covers it.
+	r = planRequirement("PLA", "000000", 250, kit, nil, true)
+	addIncoming(&r, []Order{{OrderNo: "T1", Items: []OrderItem{{Product: "PLA Basic", Name: "Black", Code: "A00-K0", NominalG: 1000, UnitCostCents: 1200, Qty: 1, Pending: 1}}}})
+	if r.CostCents == nil || *r.CostCents != 300 || r.CostFrom != "order" || r.Status != "incoming" || r.Incoming[0].UnitCostCents != 1200 {
+		t.Errorf("order cost: %v %q %s", r.CostCents, r.CostFrom, r.Status)
+	}
+	// No price anywhere: no cost.
+	black.CostCents = nil
+	if r := planRequirement("PLA", "000000", 250, kit, []Spool{black}, true); r.CostCents != nil {
+		t.Errorf("unpriced roll gave a cost: %d", *r.CostCents)
+	}
+}

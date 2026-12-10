@@ -234,19 +234,25 @@ function modelResult(d) {
     const [cls, text] = r.status === 'yes' && m && m.closeness !== 'exact' && (r.kit || m.closeness === 'similar')
       ? ['mid', m.closeness === 'close' ? 'Close colour in stock' : 'Similar colour in stock'] : label[r.status];
     const near = (r.near || []).slice(0, 3).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} <span class="muted">(${o.closeness} colour, ${o.have_g} g${o.use ? ', ' + where(o.use) : ''})</span>`).join('<br>');
-    const detail = !m ? (near ? `<span class="muted">Not the same filament, but near:</span><br>${near}` : `Nothing within reach of this colour in ${esc(r.type)}`)
+    const detail = !m ? (near ? `<span class="muted">Not the same filament, but near:</span><br>${near}` : r.incoming.some(i => i.exact) ? 'None in stock yet' : `Nothing within reach of this colour in ${esc(r.type)}`)
       : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness === 'exact' ? 'the kit filament' : m.closeness + ' colour'}</span><br>` +
-        (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left)</span>`
+        (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left${m.use.cost_cents == null ? '' : `, ${esc(money(m.use.cost_cents))} a roll`})</span>`
           : `<span class="muted">${m.have_g} g weighed across ${m.rolls.length} roll${m.rolls.length > 1 ? 's' : ''}</span>`);
-    const inc = r.incoming.map(i => `<div class="muted" style="margin-top:4px">${i.exact ? 'On order' : 'Possibly on order'}: ${i.rolls} × ${esc(i.product)} ${esc(i.name)}${i.color_code ? ` (${esc(i.color_code)})` : ''}, ${esc(i.order_no || 'order')} ${esc(i.ordered_at)}</div>`).join('');
+    const inc = r.incoming.map(i => `<div class="muted" style="margin-top:4px">${i.exact ? 'On order' : 'Possibly on order'}: ${i.rolls} × ${esc(i.product)} ${esc(i.name)}${i.color_code ? ` (${esc(i.color_code)})` : ''}, ${esc(i.order_no || 'order')} ${esc(i.ordered_at)}${i.unit_cost_cents ? `, ${esc(money(i.unit_cost_cents))} a roll` : ''}</div>`).join('');
     const more = r.matches.slice(1, 4).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} (${o.have_g} g)`).join(' &nbsp; ');
     const calls = r.kit ? `${link(r.kit.url, kitName(r.kit))} <span class="muted">${esc(r.kit.code)} · #${esc(r.color_hex)}</span>`
       : `${esc(r.type)} <span class="muted">${esc(r.color_name)} #${esc(r.color_hex)}</span>`;
+    const price = r.cost_cents == null ? '<span class="muted">–</span>'
+      : `${esc(money(r.cost_cents))}${r.cost_from === 'order' ? '<div class="muted" style="font-size:12px">roll on order</div>' : ''}`;
     return `<tr><td>${hexSw(r.color_hex)}${calls}</td>
-      <td class="num">${r.grams} g</td><td class="verdict ${cls} nowrap" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
+      <td class="num">${r.grams} g</td><td class="num nowrap">${price}</td><td class="verdict ${cls} nowrap" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
       <td>${detail}${inc}${more ? `<div class="muted" style="margin-top:4px">Also: ${more}</div>` : ''}</td></tr>`;
   };
   const order = d.requirements.filter(r => r.short_g > 0);
+  const priced = d.requirements.filter(r => r.cost_cents != null);
+  const costRow = priced.length ? `<tr style="font-weight:600"><td>Filament cost of this print</td><td class="num">${priced.reduce((t, r) => t + r.grams, 0)} g</td>
+    <td class="num nowrap">${esc(money(priced.reduce((t, r) => t + r.cost_cents, 0)))}</td>
+    <td colspan="2" class="muted" style="font-weight:400">${priced.length === d.requirements.length ? 'every filament priced' : `${priced.length} of ${d.requirements.length} filaments priced; the rest have no roll in stock or on order with a known price`}</td></tr>` : '';
   const extraOrder = d.kit_extras.filter(k => !k.rolls.length && !k.incoming_rolls);
   const orderText = order.map(r => `${r.kit ? `${kitName(r.kit)} [${r.kit.code}]` : `${r.type} ${r.color_name} (#${r.color_hex})`}: ${r.short_g} g needed, ${rollsFor(r.short_g)}`)
     .concat(extraOrder.map(k => `${kitName(k)} [${k.code}]: amount not known`)).join('\n');
@@ -262,8 +268,8 @@ function modelResult(d) {
       ${esc(p.title)} <span class="muted">${esc(p.printer)} · ${Math.round(p.weight_g)} g · ${p.filaments.length} filament${p.filaments.length === 1 ? '' : 's'}</span></label>`).join('')}
     </div>
     <div class="panel"><h2>Filament needed</h2>
-    ${d.requirements.length ? `<table><thead><tr><th>Model calls for</th><th class="num">Needed</th><th>Stock</th><th>Best match</th></tr></thead>
-      <tbody>${d.requirements.map(reqRow).join('')}</tbody></table>` : '<div class="empty">Select at least one profile.</div>'}
+    ${d.requirements.length ? `<table><thead><tr><th>Model calls for</th><th class="num">Needed</th><th class="num">Cost</th><th>Stock</th><th>Best match</th></tr></thead>
+      <tbody>${d.requirements.map(reqRow).join('')}${costRow}</tbody></table>` : '<div class="empty">Select at least one profile.</div>'}
     ${extras}
     <p class="muted">${d.requirements.some(r => r.kit)
       ? 'Named filaments come from the model\'s kit list and are matched to stock by the code on the spool\'s tag. Each is tied to a sliced colour by tag colour or by its name, so check the swatch beside it makes sense.'

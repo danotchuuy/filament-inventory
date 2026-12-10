@@ -86,19 +86,41 @@ type Requirement struct {
 	Matches   []StockMatch `json:"matches"`
 	Near      []StockMatch `json:"near"` // exact matching only: near colours in stock that were not counted
 	Incoming  []Incoming   `json:"incoming"`
+
+	// What the filament this print needs cost, when the price of the roll
+	// it would come from is known: a roll in stock, else one on order.
+	CostCents *int   `json:"cost_cents"`
+	CostFrom  string `json:"cost_from"` // stock | order
+}
+
+// costOf is the price of grams of filament from rolls bought at the given
+// costs: their average price per gram. ok is false when none has a price.
+func costOf(grams int, rolls []Spool) (int, bool) {
+	paid, weight := 0, 0
+	for _, sp := range rolls {
+		if sp.CostCents != nil && sp.NominalG > 0 {
+			paid, weight = paid+*sp.CostCents, weight+sp.NominalG
+		}
+	}
+	if weight == 0 {
+		return 0, false
+	}
+	return (paid*grams + weight/2) / weight, true
 }
 
 // Incoming is a purchased roll that has not been scanned in yet and would
 // serve a requirement.
 type Incoming struct {
-	Product   string `json:"product"`
-	Name      string `json:"name"`
-	ColorCode string `json:"color_code"`
-	Code      string `json:"code"`
-	Rolls     int    `json:"rolls"`
-	Grams     int    `json:"grams"`
-	OrderNo   string `json:"order_no"`
-	OrderedAt string `json:"ordered_at"`
+	Product       string `json:"product"`
+	Name          string `json:"name"`
+	ColorCode     string `json:"color_code"`
+	Code          string `json:"code"`
+	Rolls         int    `json:"rolls"`
+	Grams         int    `json:"grams"`
+	OrderNo       string `json:"order_no"`
+	OrderedAt     string `json:"ordered_at"`
+	UnitCostCents int    `json:"unit_cost_cents"` // paid per roll; 0 when not known
+	NominalG      int    `json:"nominal_g"`
 	// Exact means the purchase is the kit's own filament, matched by code.
 	// Otherwise it is a guess from the purchase's product and colour name,
 	// and is shown without being counted.
@@ -125,7 +147,13 @@ func addIncoming(req *Requirement, orders []Order) {
 				}
 			}
 			req.Incoming = append(req.Incoming, Incoming{Product: it.Product, Name: it.Name, ColorCode: it.ColorCode,
-				Code: it.Code, Rolls: it.Pending, Grams: it.Pending * it.NominalG, OrderNo: o.OrderNo, OrderedAt: o.OrderedAt, Exact: exact})
+				Code: it.Code, Rolls: it.Pending, Grams: it.Pending * it.NominalG, OrderNo: o.OrderNo, OrderedAt: o.OrderedAt, Exact: exact,
+				UnitCostCents: it.UnitCostCents, NominalG: it.NominalG})
+			// Nothing in stock to price it from: use the roll on its way.
+			if exact && req.CostCents == nil && it.UnitCostCents > 0 && it.NominalG > 0 {
+				c := (it.UnitCostCents*req.Grams + it.NominalG/2) / it.NominalG
+				req.CostCents, req.CostFrom = &c, "order"
+			}
 		}
 	}
 	if req.ShortG <= 0 {
@@ -260,6 +288,15 @@ func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool
 		req.ShortG = 0
 		if best.Status == "short" {
 			req.ShortG = grams - best.HaveG
+		}
+		// Priced from the roll that would be used, else from the others of
+		// the same filament.
+		rolls := best.Rolls
+		if best.Use != nil && best.Use.CostCents != nil {
+			rolls = []Spool{*best.Use}
+		}
+		if c, ok := costOf(grams, rolls); ok {
+			req.CostCents, req.CostFrom = &c, "stock"
 		}
 	}
 	return req
