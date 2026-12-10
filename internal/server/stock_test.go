@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/danotchuuy/filament-inventory/internal/makerworld"
 	"net/http/httptest"
 	"os"
@@ -330,5 +331,39 @@ func TestExactMatching(t *testing.T) {
 	// With no named filament, exact still accepts a close colour, not a similar one.
 	if r := planRequirement("PLA", "020202", 200, nil, []Spool{black, charcoal}, true); r.Status != "yes" || len(r.Matches) != 1 || len(r.Near) != 1 {
 		t.Errorf("exact without a kit: %s %d matches %d near", r.Status, len(r.Matches), len(r.Near))
+	}
+}
+
+func TestAssign(t *testing.T) {
+	// Row 0 would take column 0 on its own, but the best total gives it column 1.
+	got := assign([][]float64{{1, 2, 9}, {1, 9, 9}, {9, 9, 1}})
+	if got[0] != 1 || got[1] != 0 || got[2] != 2 {
+		t.Errorf("assign: %v", got)
+	}
+}
+
+// A kit and a profile with more than eight filaments are still tied together.
+func TestPairLargeKit(t *testing.T) {
+	names := []string{"Black", "Jade White", "Red", "Orange", "Yellow", "Mistletoe Green", "Blue", "Purple", "Pink", "Cocoa Brown"}
+	hexes := []string{"0d0d0d", "ffffff", "d21e1e", "ff6a13", "f5d21e", "2a9a3c", "2850e0", "7832aa", "fa96be", "7f4a2c", "66ffcc"}
+	var kits []makerworld.KitFilament
+	for i, n := range names {
+		kits = append(kits, makerworld.KitFilament{Product: "PLA Basic", Name: n, Code: fmt.Sprintf("A00-X%d", i)})
+	}
+	var keys []reqKey
+	for _, h := range hexes {
+		keys = append(keys, reqKey{"PLA", h})
+	}
+	pairs := pairKit(keys, kits, nil)
+	if len(pairs) != len(names) {
+		t.Fatalf("paired %d of %d kit filaments: %+v", len(pairs), len(names), pairs)
+	}
+	for j, name := range names {
+		if pairs[j].Name != name {
+			t.Errorf("colour #%s tied to %q, want %q", hexes[j], pairs[j].Name, name)
+		}
+	}
+	if _, ok := pairs[10]; ok {
+		t.Errorf("the colour no kit filament is near was tied to one")
 	}
 }

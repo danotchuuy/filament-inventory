@@ -330,34 +330,28 @@ func pairKit(keys []reqKey, kits []makerworld.KitFilament, stock []Spool) map[in
 		}
 	}
 	// Cheapest assignment overall, so one ambiguous colour cannot steal
-	// another's partner. The lists are a handful long, so try them all.
-	best, bestCost := make([]int, len(kits)), math.Inf(1)
-	cur, used := make([]int, len(kits)), make([]bool, len(keys))
-	var walk func(i int, total float64)
-	walk = func(i int, total float64) {
-		if total >= bestCost {
-			return
-		}
-		if i == len(kits) {
-			bestCost = total
-			copy(best, cur)
-			return
-		}
-		for j := range keys {
-			if !used[j] && cost[i][j] < none {
-				used[j], cur[i] = true, j
-				walk(i+1, total+cost[i][j])
-				used[j] = false
+	// another's partner. The matrix is made square: spare rows stand for
+	// colours no kit filament claims, spare columns for kit filaments left
+	// without a colour, and a pair that is out of reach costs the same as
+	// no pair at all.
+	n := max(len(kits), len(keys))
+	sq := make([][]float64, n)
+	for i := range sq {
+		sq[i] = make([]float64, n)
+		for j := range sq[i] {
+			switch {
+			case i < len(kits) && j < len(keys):
+				sq[i][j] = cost[i][j]
+			case i < len(kits):
+				sq[i][j] = none
 			}
 		}
-		cur[i] = -1
-		walk(i+1, total+none)
 	}
-	if len(kits) <= 8 && len(keys) <= 8 {
-		walk(0, 0)
-	} else {
-		for i := range best {
-			best[i] = -1
+	best := make([]int, len(kits))
+	for i, j := range assign(sq)[:len(kits)] {
+		best[i] = -1
+		if j < len(keys) && cost[i][j] < none {
+			best[i] = j
 		}
 	}
 	out := map[int]KitRef{}
@@ -379,6 +373,59 @@ func pairKit(keys []reqKey, kits []makerworld.KitFilament, stock []Spool) map[in
 	}
 	if len(freeKits) == 1 && len(freeReqs) == 1 {
 		out[freeReqs[0]] = KitRef{kits[freeKits[0]], "elimination"}
+	}
+	return out
+}
+
+// assign solves the assignment problem for a square cost matrix: it returns,
+// for each row, the column it is given so that the total cost is least
+// (the Hungarian method, in its usual potentials form).
+func assign(cost [][]float64) []int {
+	n := len(cost)
+	u, v := make([]float64, n+1), make([]float64, n+1)
+	p, way := make([]int, n+1), make([]int, n+1)
+	for i := 1; i <= n; i++ {
+		p[0] = i
+		j0 := 0
+		minv := make([]float64, n+1)
+		for j := range minv {
+			minv[j] = math.Inf(1)
+		}
+		used := make([]bool, n+1)
+		for {
+			used[j0] = true
+			i0, delta, j1 := p[j0], math.Inf(1), 0
+			for j := 1; j <= n; j++ {
+				if used[j] {
+					continue
+				}
+				if cur := cost[i0-1][j-1] - u[i0] - v[j]; cur < minv[j] {
+					minv[j], way[j] = cur, j0
+				}
+				if minv[j] < delta {
+					delta, j1 = minv[j], j
+				}
+			}
+			for j := 0; j <= n; j++ {
+				if used[j] {
+					u[p[j]] += delta
+					v[j] -= delta
+				} else {
+					minv[j] -= delta
+				}
+			}
+			if j0 = j1; p[j0] == 0 {
+				break
+			}
+		}
+		for j0 != 0 {
+			j1 := way[j0]
+			p[j0], j0 = p[j1], j1
+		}
+	}
+	out := make([]int, n)
+	for j := 1; j <= n; j++ {
+		out[p[j]-1] = j - 1
 	}
 	return out
 }

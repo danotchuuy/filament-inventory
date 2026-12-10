@@ -11,6 +11,7 @@ var palette = []struct {
 	{"Dark Green", 20, 90, 50}, {"Lime", 160, 220, 40}, {"Teal", 0, 140, 140}, {"Cyan", 0, 190, 230},
 	{"Blue", 30, 90, 220}, {"Navy", 20, 30, 100}, {"Purple", 120, 50, 170}, {"Magenta", 220, 40, 160},
 	{"Pink", 250, 150, 190}, {"Brown", 120, 75, 40}, {"Beige", 225, 205, 165}, {"Gold", 212, 175, 55},
+	{"Tan", 185, 155, 110},
 }
 
 // ColorName gives a rough name for an RRGGBBAA colour. The tag carries no
