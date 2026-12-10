@@ -205,7 +205,12 @@ async function find() {
 // ---------- check a MakerWorld model ----------
 let modelState = { url: '', profiles: null, data: null };
 const hexSw = hex => `<span class="sw" style="background:${css(hex)}"></span>`;
-const kitName = k => `${k.product} ${k.name}${k.color_code ? ` (${k.color_code})` : ''}`;
+// The store names a colour with its line in front ("Matte Terracotta" of "PLA Matte"); say the line once.
+const kitName = k => {
+  const line = k.product.split(' ').pop();
+  const colour = k.name.toLowerCase().startsWith(line.toLowerCase() + ' ') ? k.name.slice(line.length + 1) : k.name;
+  return `${k.product} ${colour}${k.color_code ? ` (${k.color_code})` : ''}`;
+};
 const link = (url, text) => /^https:\/\//.test(url || '') ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
 const rollsFor = g => { const n = Math.ceil(g / 1000); return `${n} × 1 kg roll${n > 1 ? 's' : ''}`; };
 async function loadModel() {
@@ -220,7 +225,10 @@ function modelResult(d) {
     short: ['no', 'Not enough'], unweighed: ['mid', 'In stock, not weighed'], missing: ['no', 'Not in stock'], incoming: ['mid', 'On order'],
   };
   const reqRow = r => {
-    const m = r.matches[0], [cls, text] = label[r.status];
+    const m = r.matches[0];
+    // A different filament of a similar colour is worth knowing about, but it is not the one asked for.
+    const [cls, text] = r.status === 'yes' && m && m.closeness !== 'exact' && (r.kit || m.closeness === 'similar')
+      ? ['mid', `Only a ${m.closeness} colour in stock`] : label[r.status];
     const detail = !m ? `Nothing within reach of this colour in ${esc(r.type)}`
       : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness === 'exact' ? 'the kit filament' : m.closeness + ' colour'}</span><br>` +
         (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left)</span>`

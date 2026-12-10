@@ -62,5 +62,11 @@ select, input { max-width: 100%; }
 .nowrap { white-space: nowrap; }
 dialog { overflow-x: auto; }
 .badge.warn { color: var(--warn); border-color: var(--warn); }
+a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+a:hover { text-decoration-color: currentColor; }
+a[target=_blank]:not(.button)::after { content: " \2197"; font-size: .8em; text-decoration: none; display: inline-block; }
+nav a, nav a[target=_blank]::after { text-decoration: none; }
 a.button { display: inline-block; color: var(--text); background: var(--panel); border: 1px solid var(--line);
   border-radius: 6px; padding: 7px 10px; text-decoration: none; }
+a.button:hover { border-color: var(--accent); }
