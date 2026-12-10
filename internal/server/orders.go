@@ -28,6 +28,7 @@ type OrderItem struct {
 	Form          string `json:"form"` // spool | refill | "" when the invoice does not say
 	NominalG      int    `json:"nominal_g"`
 	UnitCostCents int    `json:"unit_cost_cents"`
+	Gift          bool   `json:"gift"` // free with the order: its zero cost is a price, not a gap
 	Qty           int    `json:"qty"`
 	Received      int    `json:"received"`
 	Pending       int    `json:"pending"`
@@ -112,7 +113,7 @@ type Order struct {
 func (s *Store) Orders() ([]Order, error) {
 	rows, err := s.db.Query(`SELECT o.id, o.vendor, o.order_no, o.ordered_at, o.currency, o.note, o.invoice_id,
 		i.id, i.product, i.name, i.color_code, i.code, i.sku, i.form, i.nominal_g, i.unit_cost_cents, i.qty, i.received,
-		i.box, i.materials, i.box_cost_cents, i.other_cents, i.closed, ` + boxShare + `
+		i.box, i.materials, i.box_cost_cents, i.other_cents, i.closed, i.gift, ` + boxShare + `
 		FROM orders o LEFT JOIN order_items i ON i.order_id = o.id ORDER BY o.ordered_at DESC, o.id DESC, i.id`)
 	if err != nil {
 		return nil, err
@@ -123,10 +124,10 @@ func (s *Store) Orders() ([]Order, error) {
 		var o Order
 		var id, nominal, cost, qty, received, invoice, boxCost, other, share sql.NullInt64
 		var product, name, colorCode, code, sku, form, materials sql.NullString
-		var box, closed sql.NullBool
+		var box, closed, gift sql.NullBool
 		if err := rows.Scan(&o.ID, &o.Vendor, &o.OrderNo, &o.OrderedAt, &o.Currency, &o.Note, &invoice,
 			&id, &product, &name, &colorCode, &code, &sku, &form, &nominal, &cost, &qty, &received,
-			&box, &materials, &boxCost, &other, &closed, &share); err != nil {
+			&box, &materials, &boxCost, &other, &closed, &gift, &share); err != nil {
 			return nil, err
 		}
 		if len(out) == 0 || out[len(out)-1].ID != o.ID {
@@ -141,7 +142,7 @@ func (s *Store) Orders() ([]Order, error) {
 			it := OrderItem{ID: id.Int64, OrderID: cur.ID, Product: product.String, Name: name.String,
 				ColorCode: colorCode.String, Code: code.String, SKU: sku.String, Form: form.String, NominalG: int(nominal.Int64),
 				UnitCostCents: int(cost.Int64), Qty: int(qty.Int64), Received: int(received.Int64),
-				Pending: max(int(qty.Int64-received.Int64), 0)}
+				Pending: max(int(qty.Int64-received.Int64), 0), Gift: gift.Bool}
 			if box.Bool {
 				it.Box, it.Materials, it.BoxCostCents, it.OtherCents, it.Closed = true, materials.String, int(boxCost.Int64), int(other.Int64), closed.Bool
 				it.UnitCostCents = int(share.Int64)
@@ -170,9 +171,9 @@ func (s *Store) AddOrder(o Order) error {
 	id, _ := res.LastInsertId()
 	for _, it := range o.Items {
 		if _, err := tx.Exec(`INSERT INTO order_items(order_id, product, name, color_code, code, sku, form, nominal_g, unit_cost_cents, qty,
-			box, materials, box_cost_cents, other_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, it.Product, it.Name, it.ColorCode,
+			box, materials, box_cost_cents, other_cents, gift) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, it.Product, it.Name, it.ColorCode,
 			strings.ToUpper(it.Code), it.SKU, it.Form, it.NominalG, it.UnitCostCents, it.Qty,
-			it.Box, it.Materials, it.BoxCostCents, it.OtherCents); err != nil {
+			it.Box, it.Materials, it.BoxCostCents, it.OtherCents, it.Gift && !it.Box && it.UnitCostCents == 0); err != nil {
 			return err
 		}
 	}
@@ -239,9 +240,9 @@ func (s *Store) LinkSpool(spoolID, itemID int64) error {
 	defer tx.Rollback()
 	var cost, qty, received int
 	var form string
-	var box, closed bool
-	err = tx.QueryRow(`SELECT unit_cost_cents, form, qty, received, box, closed FROM order_items WHERE id = ?`, itemID).
-		Scan(&cost, &form, &qty, &received, &box, &closed)
+	var box, closed, gift bool
+	err = tx.QueryRow(`SELECT unit_cost_cents, form, qty, received, box, closed, gift FROM order_items WHERE id = ?`, itemID).
+		Scan(&cost, &form, &qty, &received, &box, &closed, &gift)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -255,11 +256,16 @@ func (s *Store) LinkSpool(spoolID, itemID int64) error {
 	if _, err := tx.Exec(`UPDATE order_items SET received = received + 1 WHERE id = ?`, itemID); err != nil {
 		return err
 	}
+	// A price of zero means "not known" unless the roll was a gift.
+	var paid any = cost
+	if cost == 0 && !gift {
+		paid = nil
+	}
 	q := `UPDATE spools SET cost_cents = ?, order_item_id = ?, updated_at = ? WHERE id = ?`
-	args := []any{cost, itemID, now(), spoolID}
+	args := []any{paid, itemID, now(), spoolID}
 	if form == "spool" || form == "refill" {
 		q = `UPDATE spools SET cost_cents = ?, order_item_id = ?, updated_at = ?, form = ? WHERE id = ?`
-		args = []any{cost, itemID, now(), form, spoolID}
+		args = []any{paid, itemID, now(), form, spoolID}
 	}
 	if _, err := tx.Exec(q, args...); err != nil {
 		return err
@@ -705,6 +711,7 @@ func parseBambuInvoice(text string) Order {
 		it.UnitCostCents = (linePaid + it.Qty/2) / it.Qty
 		if gift && linePaid == 0 {
 			it.Name += " (gift)"
+			it.Gift = true
 		}
 		o.Items = append(o.Items, it)
 	}

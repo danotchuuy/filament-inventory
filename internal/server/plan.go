@@ -119,7 +119,8 @@ type Incoming struct {
 	Grams         int    `json:"grams"`
 	OrderNo       string `json:"order_no"`
 	OrderedAt     string `json:"ordered_at"`
-	UnitCostCents int    `json:"unit_cost_cents"` // paid per roll; 0 when not known
+	UnitCostCents int    `json:"unit_cost_cents"` // paid per roll; 0 when not known, unless a gift
+	Gift          bool   `json:"gift"`
 	NominalG      int    `json:"nominal_g"`
 	// Exact means the purchase is the kit's own filament, matched by code.
 	// Otherwise it is a guess from the purchase's product and colour name,
@@ -148,9 +149,9 @@ func addIncoming(req *Requirement, orders []Order) {
 			}
 			req.Incoming = append(req.Incoming, Incoming{Product: it.Product, Name: it.Name, ColorCode: it.ColorCode,
 				Code: it.Code, Rolls: it.Pending, Grams: it.Pending * it.NominalG, OrderNo: o.OrderNo, OrderedAt: o.OrderedAt, Exact: exact,
-				UnitCostCents: it.UnitCostCents, NominalG: it.NominalG})
+				UnitCostCents: it.UnitCostCents, NominalG: it.NominalG, Gift: it.Gift})
 			// Nothing in stock to price it from: use the roll on its way.
-			if exact && req.CostCents == nil && it.UnitCostCents > 0 && it.NominalG > 0 {
+			if exact && req.CostCents == nil && (it.UnitCostCents > 0 || it.Gift) && it.NominalG > 0 {
 				c := (it.UnitCostCents*req.Grams + it.NominalG/2) / it.NominalG
 				req.CostCents, req.CostFrom = &c, "order"
 			}

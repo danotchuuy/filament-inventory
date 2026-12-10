@@ -390,3 +390,32 @@ func TestModelCost(t *testing.T) {
 		t.Errorf("unpriced roll gave a cost: %d", *r.CostCents)
 	}
 }
+
+// A gift's zero cost is a price; an item with no price entered is not.
+func TestGiftCost(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "any", "rows": 1, "slots_per_row": 4}, nil)
+	var orders []Order
+	c.do("POST", "/api/orders", map[string]any{"order_no": "US1", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PETG Matte", "name": "Avocado Green (gift)", "code": "G03-G01", "form": "spool", "qty": 1, "unit_cost_cents": 0, "gift": true},
+		{"product": "PLA Basic", "name": "Black", "code": "A00-K0", "qty": 1, "unit_cost_cents": 0},
+	}}, &orders)
+	if !orders[0].Items[0].Gift || orders[0].Items[1].Gift {
+		t.Fatalf("gift flags: %+v", orders[0].Items)
+	}
+	gift := c.scanMode(uidA, 1250, map[string]any{"detail": "PETG Matte", "variant_id": "G03-G01", "mode": "receive"})
+	if gift.Spool.CostCents == nil || *gift.Spool.CostCents != 0 || gift.Spool.ColorName != "Avocado Green" {
+		t.Errorf("gift roll: cost %v, name %q", gift.Spool.CostCents, gift.Spool.ColorName)
+	}
+	unknown := c.scanMode(uidB, 1250, map[string]any{"variant_id": "A00-K0", "mode": "receive"})
+	if unknown.Spool.CostCents != nil {
+		t.Errorf("roll with no price entered got a cost of %d", *unknown.Spool.CostCents)
+	}
+	// A gift on order prices a model's filament at nothing.
+	kit := &KitRef{KitFilament: makerworld.KitFilament{Code: "G03-G01"}}
+	r := planRequirement("PETG", "5a7d3c", 100, kit, nil, true)
+	addIncoming(&r, []Order{{Items: []OrderItem{{Product: "PETG Matte", Code: "G03-G01", NominalG: 1000, Qty: 1, Pending: 1, Gift: true}}}})
+	if r.CostCents == nil || *r.CostCents != 0 || r.CostFrom != "order" {
+		t.Errorf("gift on order: %v %q", r.CostCents, r.CostFrom)
+	}
+}

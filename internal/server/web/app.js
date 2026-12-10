@@ -238,7 +238,7 @@ function modelResult(d) {
       : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness === 'exact' ? 'the kit filament' : m.closeness + ' colour'}</span><br>` +
         (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left${m.use.cost_cents == null ? '' : `, ${esc(money(m.use.cost_cents))} a roll`})</span>`
           : `<span class="muted">${m.have_g} g weighed across ${m.rolls.length} roll${m.rolls.length > 1 ? 's' : ''}</span>`);
-    const inc = r.incoming.map(i => `<div class="muted" style="margin-top:4px">${i.exact ? 'On order' : 'Possibly on order'}: ${i.rolls} × ${esc(i.product)} ${esc(i.name)}${i.color_code ? ` (${esc(i.color_code)})` : ''}, ${esc(i.order_no || 'order')} ${esc(i.ordered_at)}${i.unit_cost_cents ? `, ${esc(money(i.unit_cost_cents))} a roll` : ''}</div>`).join('');
+    const inc = r.incoming.map(i => `<div class="muted" style="margin-top:4px">${i.exact ? 'On order' : 'Possibly on order'}: ${i.rolls} × ${esc(i.product)} ${esc(i.name)}${i.color_code ? ` (${esc(i.color_code)})` : ''}, ${esc(i.order_no || 'order')} ${esc(i.ordered_at)}${i.gift ? ', free gift' : i.unit_cost_cents ? `, ${esc(money(i.unit_cost_cents))} a roll` : ''}</div>`).join('');
     const more = r.matches.slice(1, 4).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} (${o.have_g} g)`).join(' &nbsp; ');
     const calls = r.kit ? `${link(r.kit.url, kitName(r.kit))} <span class="muted">${esc(r.kit.code)} · #${esc(r.color_hex)}</span>`
       : `${esc(r.type)} <span class="muted">${esc(r.color_name)} #${esc(r.color_hex)}</span>`;
@@ -358,7 +358,7 @@ async function purchases() {
       <label>Date <input id="p-date" type="date" value="${esc(draft.ordered_at)}"></label>
       <label>Currency <input id="p-cur" value="${esc(draft.currency)}" style="width:70px" maxlength="3"></label>
     </div>
-    <table style="margin-top:10px"><thead><tr><th>Product</th><th>Colour name</th><th>Colour code</th><th>Tag code</th><th>Type</th><th>Grams</th><th>Qty</th><th>Price each</th><th></th></tr></thead>
+    <table style="margin-top:10px"><thead><tr><th>Product</th><th>Colour name</th><th>Colour code</th><th>Tag code</th><th>Type</th><th>Grams</th><th>Qty</th><th title="Leave empty if not known; enter 0 for a free gift">Price each</th><th></th></tr></thead>
     <tbody>${draft.items.map((it, n) => it.box ? `<tr data-n="${n}">
       <td><input data-f="product" value="${esc(it.product)}" placeholder="Mystery box" style="width:120px"></td>
       <td colspan="3">Box holding <input data-f="materials" value="${esc(it.materials)}" placeholder="any filament" title="Filament types in it, like PETG or PLA Basic; several separated by commas" style="width:190px"></td>
@@ -395,7 +395,7 @@ async function purchases() {
   $('#p-addbox').onclick = () => { sync(); draft.items.push({ ...blankItem(), box: true, materials: '', qty: 0 }); purchases(); };
   main.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { sync(); draft.items.splice(Number(b.dataset.rm), 1); if (!draft.items.length) draft.items.push(blankItem()); purchases(); });
   const fill = o => {
-    if (o.items.length) draft.items = o.items.map(i => { const c = i.box ? i.box_cost_cents : i.unit_cost_cents; return { ...i, cost: c ? (c / 100).toFixed(2) : '' }; });
+    if (o.items.length) draft.items = o.items.map(i => { const c = i.box ? i.box_cost_cents : i.unit_cost_cents; return { ...i, cost: c || i.gift ? (c / 100).toFixed(2) : '' }; });
     if (o.order_no) draft.order_no = o.order_no;
     if (o.ordered_at) draft.ordered_at = o.ordered_at;
     if (o.vendor) draft.vendor = o.vendor;
@@ -423,6 +423,7 @@ async function purchases() {
     } : ({
       product: i.product, name: i.name, color_code: i.color_code, code: i.code, form: i.form, sku: i.sku || '',
       nominal_g: Number(i.nominal_g) || 1000, qty: Number(i.qty) || 1, unit_cost_cents: i.cost === '' ? 0 : toCents(i.cost),
+      gift: i.cost !== '' && toCents(i.cost) === 0, // a price typed as 0 is a free roll; left empty it is not known
     }));
     if (!items.length) return toast('Add at least one line');
     await api('POST', 'orders', { vendor: draft.vendor, order_no: draft.order_no, ordered_at: draft.ordered_at, currency: draft.currency, invoice_id: draft.invoice_id, items });

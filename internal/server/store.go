@@ -227,6 +227,7 @@ func Open(path string) (*Store, error) {
 		{"order_items", "box_cost_cents INTEGER NOT NULL DEFAULT 0"},
 		{"order_items", "other_cents INTEGER NOT NULL DEFAULT 0"},
 		{"order_items", "closed INTEGER NOT NULL DEFAULT 0"},
+		{"order_items", "gift INTEGER NOT NULL DEFAULT 0"},
 		{"spools", "in_printer INTEGER NOT NULL DEFAULT 0"},
 		{"spools", "printer_slot TEXT NOT NULL DEFAULT ''"},
 		{"spools", "dried_at TEXT"},
@@ -245,6 +246,17 @@ func Open(path string) (*Store, error) {
 		if _, err := db.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1]); err != nil {
 			db.Close()
 			return nil, err
+		}
+		if c[0] == "order_items" && name == "gift" {
+			// Gifts read from invoices before the flag existed, and the
+			// rolls that came from them.
+			for _, q := range []string{`UPDATE order_items SET gift = 1 WHERE unit_cost_cents = 0 AND box = 0 AND name LIKE '%(gift)%'`,
+				`UPDATE spools SET cost_cents = 0 WHERE cost_cents IS NULL AND order_item_id IN (SELECT id FROM order_items WHERE gift = 1)`} {
+				if _, err := db.Exec(q); err != nil {
+					db.Close()
+					return nil, err
+				}
+			}
 		}
 		if c[0] == "states" && name == "used" {
 			// States seeded before the flag existed: the two part-used ones.
