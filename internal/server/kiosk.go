@@ -1,0 +1,146 @@
+package server
+
+import (
+	"net/http"
+	"sync"
+	"time"
+)
+
+// The kiosk is a full-screen page for a monitor beside the station. It
+// shows the last scan in large type and lets the mode and the roll's state
+// be set by touch, which the station's own knob does on a 2" screen.
+
+// stationMode is the mode chosen on the kiosk. It applies to scans from a
+// station that names no mode of its own, and lapses after a while so that
+// it is not left on by mistake.
+type stationMode struct {
+	mu   sync.Mutex
+	mode string // "", "receive" or "checkout"
+	at   time.Time
+}
+
+const modeTimeout = 15 * time.Minute
+
+func (m *stationMode) get() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mode != "" && time.Since(m.at) > modeTimeout {
+		m.mode = ""
+	}
+	return m.mode
+}
+
+func (m *stationMode) set(mode string) {
+	m.mu.Lock()
+	m.mode, m.at = mode, time.Now()
+	m.mu.Unlock()
+}
+
+// effective is the mode a scan runs in: the station's own if it names one,
+// else the kiosk's. A scan keeps the kiosk's mode alive.
+func (m *stationMode) effective(fromStation string) string {
+	if fromStation != "" {
+		return fromStation
+	}
+	mode := m.get()
+	if mode != "" {
+		m.set(mode)
+	}
+	return mode
+}
+
+type Kiosk struct {
+	Scan        *ScanResult `json:"scan"` // the last scan, with the roll as it is now; null before the first
+	Mode        string      `json:"mode"`
+	States      []State     `json:"states"`
+	Waiting     int         `json:"waiting"`      // rolls on order, not yet scanned
+	OpenBoxes   int         `json:"open_boxes"`   // packs and mystery boxes still being unpacked
+	ToOrder     int         `json:"to_order"`     // filaments below their minimum
+	NeedsDry    int         `json:"needs_dry"`    // open rolls due for drying
+	InPrinter   int         `json:"in_printer"`   // rolls checked out
+	EmptySpools int         `json:"empty_spools"` // empty reusable spools on hand
+}
+
+func (s *Server) handleKiosk(w http.ResponseWriter, r *http.Request) {
+	k := Kiosk{Mode: s.mode.get()}
+	s.mu.Lock()
+	if s.last != nil {
+		scan := *s.last
+		k.Scan = &scan
+	}
+	s.mu.Unlock()
+	if k.Scan != nil {
+		// The roll may have been changed since, here or on the web page.
+		sp, err := s.store.Spool(k.Scan.Spool.ID)
+		if err != nil {
+			k.Scan = nil
+		} else {
+			k.Scan.Spool, k.Scan.Location = sp, sp.Location
+			k.Scan.Empty = sp.Empty && !sp.Archived
+		}
+	}
+	var err error
+	if k.States, err = s.store.States(); err != nil {
+		failErr(w, err)
+		return
+	}
+	orders, err := s.store.Orders()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	for _, o := range orders {
+		for _, it := range o.Items {
+			if it.Box && it.Open {
+				k.OpenBoxes++
+			} else if !it.Box {
+				k.Waiting += it.Pending
+			}
+		}
+	}
+	reorders, err := s.store.Reorders()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	for _, ro := range reorders {
+		if ro.ShortG > 0 {
+			k.ToOrder++
+		}
+	}
+	spools, err := s.store.Spools(`WHERE p.archived = 0`)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	for _, sp := range spools {
+		if sp.NeedsDry {
+			k.NeedsDry++
+		}
+		if sp.InPrinter {
+			k.InPrinter++
+		}
+	}
+	st, err := s.store.Settings()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	k.EmptySpools = st.EmptySpools
+	writeJSON(w, http.StatusOK, k)
+}
+
+func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Mode != "" && req.Mode != "receive" && req.Mode != "checkout" {
+		fail(w, http.StatusBadRequest, "mode must be empty, receive or checkout")
+		return
+	}
+	s.mode.set(req.Mode)
+	writeJSON(w, http.StatusOK, map[string]string{"mode": req.Mode})
+}

@@ -261,3 +261,39 @@ func TestPrinterTrays(t *testing.T) {
 		t.Errorf("removed from the printer: %q", loc())
 	}
 }
+
+func TestKiosk(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "spool", "rows": 1, "slots_per_row": 3}, nil)
+	c.do("POST", "/api/orders", map[string]any{"order_no": "US1", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PLA Matte", "name": "Charcoal", "code": "A01-K1", "qty": 2, "unit_cost_cents": 1295},
+		{"product": "Mystery Box", "box": true, "qty": 0, "box_cost_cents": 4000},
+	}}, nil)
+	var k Kiosk
+	c.do("GET", "/api/station/kiosk", nil, &k)
+	if k.Scan != nil || k.Waiting != 2 || k.OpenBoxes != 1 || len(k.States) != 6 || k.Mode != "" {
+		t.Fatalf("idle kiosk: %+v", k)
+	}
+	// A mode set on the kiosk applies to a station that names none.
+	if code := c.do("PUT", "/api/station/mode", map[string]any{"mode": "bogus"}, nil); code != 400 {
+		t.Errorf("bad mode: status %d", code)
+	}
+	c.do("PUT", "/api/station/mode", map[string]any{"mode": "checkout"}, nil)
+	a := c.sim(uidA, 1250)
+	if a.Location != "In the printer" {
+		t.Errorf("scan in the kiosk's mode: %q", a.Location)
+	}
+	// The station's own mode wins.
+	if b := c.scanMode(uidB, 1250, map[string]any{"mode": "receive"}); b.Location != "Rack 1 / Row 1 / Slot 1" {
+		t.Errorf("station mode over kiosk mode: %q", b.Location)
+	}
+	// The kiosk shows the roll as it is now, not as it was when scanned.
+	c.do("PUT", "/api/station/mode", map[string]any{"mode": ""}, nil)
+	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"in_printer": false}, nil)
+	c.sim(uidA, 0)
+	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"in_printer": true}, nil)
+	c.do("GET", "/api/station/kiosk", nil, &k)
+	if k.Scan == nil || k.Scan.Location != "In the printer" || k.InPrinter != 1 || k.Mode != "" {
+		t.Errorf("kiosk after a change: %+v", k.Scan)
+	}
+}

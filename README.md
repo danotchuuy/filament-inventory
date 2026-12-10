@@ -140,6 +140,20 @@ Needs [PlatformIO](https://platformio.org/install/cli).
 
 With nothing on the platform, hold the knob in for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. Between rolls the station also re-zeroes itself: with nothing on the platform, a steady reading within 25 g of zero for 20 seconds is taken to be drift and zeroed out, so do not leave small objects on it. A short press zeroes the scale.
 
+## Kiosk screen
+
+`http://<server>:8080/kiosk.html` is a full-screen page for a monitor beside the station, such as a Raspberry Pi with a small display. After each scan it shows the roll, what is left on it and where it goes in large type, with buttons for the roll's state, **Take to the printer**, **Dried today** and **Archive**. Between scans it shows what is waiting to be scanned, in the printer, due for ordering and due for drying.
+
+The three buttons along the top set the station's mode (normal, receiving a shipment, taking out) from the screen. That mode applies whenever the station's own knob is on normal, and falls back to normal after 15 minutes without a scan.
+
+On a Raspberry Pi running Raspberry Pi OS with the desktop, start it full screen with:
+
+```sh
+chromium --kiosk --noerrdialogs --disable-infobars http://<server>:8080/kiosk.html
+```
+
+(the command is `chromium-browser` on older releases). To have it come up at boot, add that line to the desktop's autostart file; which file that is depends on the release, so check the Raspberry Pi documentation for yours. The page needs nothing from the Pi but a browser, and the ESP32 station can take its power from one of the Pi's USB ports.
+
 ## Station API
 
 ```

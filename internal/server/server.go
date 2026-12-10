@@ -35,6 +35,7 @@ type Server struct {
 	last *ScanResult
 
 	printer *printerLink
+	mode    stationMode // chosen on the kiosk
 }
 
 func New(store *Store, stationToken, version string) *Server {
@@ -50,6 +51,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("POST /api/station/scan", s.handleStationScan)
 	mux.HandleFunc("GET /api/station/last", s.handleLast)
+	mux.HandleFunc("GET /api/station/kiosk", s.handleKiosk)
+	mux.HandleFunc("PUT /api/station/mode", s.handleSetMode)
 	mux.HandleFunc("POST /api/sim/scan", s.handleSimScan)
 
 	mux.HandleFunc("GET /api/spools", s.handleSpools)
@@ -378,7 +381,7 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 		g := int(*req.WeightG + 0.5)
 		gross = &g
 	}
-	res, err := s.scan(dump, gross, optsFor(req.StateID, req.Amend, req.Mode, req.Archive))
+	res, err := s.scan(dump, gross, optsFor(req.StateID, req.Amend, s.mode.effective(req.Mode), req.Archive))
 	s.writeScan(w, res, err)
 }
 
@@ -435,7 +438,7 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	res, err := s.scan(dump, req.GrossG, optsFor(req.StateID, req.Amend, req.Mode, req.Archive))
+	res, err := s.scan(dump, req.GrossG, optsFor(req.StateID, req.Amend, s.mode.effective(req.Mode), req.Archive))
 	s.writeScan(w, res, err)
 }
 
