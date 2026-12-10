@@ -297,3 +297,12 @@ func TestKiosk(t *testing.T) {
 		t.Errorf("kiosk after a change: %+v", k.Scan)
 	}
 }
+
+func TestColorNames(t *testing.T) {
+	for hex, want := range map[string]string{"3b3b3bff": "Dark Gray", "101010ff": "Black", "808080ff": "Gray", "e8f4ffff": "White",
+		"c8c8c8ff": "Silver", "00ae42ff": "Green", "14503cff": "Dark Green", "1f4fbfff": "Blue", "ffffff00": "Clear"} {
+		if got := ColorName(hex); got != want {
+			t.Errorf("ColorName(%s) = %q, want %q", hex, got, want)
+		}
+	}
+}

@@ -5,6 +5,8 @@ const main = $('#main'), dlg = $('#dlg');
 // Tag strings and user notes are untrusted: everything goes through esc().
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const css = hex => /^[0-9a-f]{6,8}$/i.test(hex || '') ? '#' + hex : 'transparent';
+// Whether a colour is dark enough to need light text on it.
+const dark = hex => { const n = parseInt((hex || '').slice(0, 6), 16); return !isNaN(n) && (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) < 140; };
 const sw = sp => `<span class="sw" style="background:${css(sp.color_hex)}"></span>`;
 const name = sp => `${esc(sp.detail)} <span class="muted">${esc(sp.color_name)}</span>`;
 const grams = sp => sp.remaining_g == null ? '<span class="muted">not weighed</span>' : `${sp.remaining_g} g`;
@@ -299,8 +301,8 @@ async function purchases() {
       <tbody>${pending.map(i => `<tr><td>${itemName(i)}</td>
         <td>${i.code ? esc(i.code) : `<button data-code="${i.id}">Set code</button>`}</td><td>${esc(i.form) || '<span class="muted">not stated</span>'}</td>
         <td class="num">${esc(money(i.unit_cost_cents, i.o.currency))}</td><td class="num">${i.pending} of ${i.qty}</td>
-        <td class="muted">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
-        <td><button data-place="${i.id}" title="Put one of these in a rack without scanning it">Place</button>
+        <td class="muted nowrap">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
+        <td class="nowrap"><button data-place="${i.id}" title="Put one of these in a rack without scanning it">Place</button>
           <button data-drop="${i.id}" data-recv="${i.received}" title="Stop waiting for the rest of this item">Not coming</button></td></tr>`).join('')}</tbody></table>
       <p class="muted">Scanning a new spool at the station takes the oldest waiting roll with the same tag code off this list and gives the spool its cost. Rolls without a code are matched on the product name when only one colour of it is waiting; otherwise link them from the spool's detail view. A roll whose tag cannot be read through its wrapping can be put in a rack with Place; it joins the inventory as unopened and takes on its tag the first time that is scanned.</p>`
       : '<div class="empty">Nothing is waiting. Add an order below when you buy filament.</div>'}</div>
@@ -310,8 +312,8 @@ async function purchases() {
       <tbody>${boxes.map(i => `<tr><td>${esc(i.product)}</td><td>${esc(i.materials) || '<span class="muted">anything</span>'}</td>
         <td class="num">${i.received}${i.qty ? ` of ${i.qty}` : ' so far'}</td>
         <td class="num">${esc(money(i.unit_cost_cents, i.o.currency))}</td><td class="num">${esc(money(i.other_cents, i.o.currency))}</td>
-        <td class="muted">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
-        <td><button data-boxqty="${i.id}" title="Say how many rolls were in the box">Roll count</button>
+        <td class="muted nowrap">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
+        <td class="nowrap"><button data-boxqty="${i.id}" title="Say how many rolls were in the box">Roll count</button>
           <button data-boxother="${i.id}" title="The part of the price that paid for things other than filament">Not filament</button>
           <button data-boxclose="${i.id}" title="Everything in it has been scanned">Box is empty</button></td></tr>`).join('')}</tbody></table>
       <p class="muted">A pack or mystery box does not say which filaments are in it. While the station is in Receiving shipment mode, a new roll that no order names goes to the oldest open box that holds its material, and the box's price is shared equally among its rolls. To move a roll to another box, change its purchase in the roll's detail view.</p></div>` : ''}
@@ -461,7 +463,7 @@ async function racks() {
       ${r.sides.map((side, si) => `${side ? `<h3>Side ${esc(side)}</h3>` : ''}
         <div class="grid" style="grid-template-columns:repeat(${r.slots_per_row}, minmax(44px, 1fr))">
         ${r.slots.filter(s => s.side_idx === si).map(s => s.spool
-          ? `<div class="cell full" data-id="${s.spool.id}" style="background:${css(s.spool.color_hex)}" title="${esc(s.spool.detail)} ${esc(s.spool.color_name)}, row ${s.row} slot ${s.slot}">${s.row}-${s.slot}</div>`
+          ? `<div class="cell full ${dark(s.spool.color_hex) ? 'dark' : ''}" data-id="${s.spool.id}" style="background:${css(s.spool.color_hex)}" title="${esc(s.spool.detail)} ${esc(s.spool.color_name)}, row ${s.row} slot ${s.slot}">${s.row}-${s.slot}</div>`
           : `<div class="cell" title="Row ${s.row}, slot ${s.slot}: free">${s.row}-${s.slot}</div>`).join('')}
         </div>`).join('')}</div>`;
   }).join('') + `<div class="panel"><h2>Add a rack</h2>

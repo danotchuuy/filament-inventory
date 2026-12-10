@@ -17,7 +17,8 @@ nav { display: flex; flex-wrap: wrap; gap: 4px; }
 nav a { padding: 6px 12px; border-radius: 6px; color: var(--text); text-decoration: none; }
 nav a.on { background: var(--accent); color: #fff; }
 main { max-width: 1100px; margin: 0 auto; padding: 20px; }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px;
+  overflow-x: auto; /* a wide table scrolls inside its panel on a narrow screen */ }
 .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 textarea { width: 100%; resize: vertical; }
@@ -45,7 +46,8 @@ tbody tr.click:hover { background: color-mix(in srgb, var(--accent) 8%, transpar
 .grid { display: grid; gap: 4px; margin: 6px 0 14px; overflow-x: auto; }
 .cell { min-width: 44px; height: 44px; border: 1px solid var(--line); border-radius: 6px; display: grid;
   place-items: center; font-size: 11px; color: var(--muted); background: var(--bg); }
-.cell.full { cursor: pointer; color: #000; font-weight: 600; text-shadow: 0 0 3px #fff, 0 0 3px #fff; }
+.cell.full { cursor: pointer; color: #000; font-weight: 600; }
+.cell.full.dark { color: #fff; }
 .bigloc { font-size: 22px; font-weight: 700; margin: 6px 0; }
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text);
   width: min(640px, 94vw); padding: 20px; }
@@ -55,7 +57,10 @@ dt { color: var(--muted); } dd { margin: 0; }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text);
   color: var(--bg); padding: 8px 16px; border-radius: 6px; display: none; }
 footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 20px 20px; }
-code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+code { background: var(--bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+select, input { max-width: 100%; }
+.nowrap { white-space: nowrap; }
+dialog { overflow-x: auto; }
 .badge.warn { color: var(--warn); border-color: var(--warn); }
 a.button { display: inline-block; color: var(--text); background: var(--panel); border: 1px solid var(--line);
   border-radius: 6px; padding: 7px 10px; text-decoration: none; }

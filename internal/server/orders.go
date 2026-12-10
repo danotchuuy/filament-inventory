@@ -264,6 +264,12 @@ func (s *Store) LinkSpool(spoolID, itemID int64) error {
 	if _, err := tx.Exec(q, args...); err != nil {
 		return err
 	}
+	// The invoice knows the colour's real name; the tag only has an RGB
+	// value to guess one from.
+	if _, err := tx.Exec(`UPDATE spools SET color_name = (SELECT TRIM(REPLACE(name, '(gift)', '')) FROM order_items WHERE id = ?)
+		WHERE id = ? AND EXISTS(SELECT 1 FROM order_items WHERE id = ? AND box = 0 AND TRIM(name) <> '')`, itemID, spoolID, itemID); err != nil {
+		return err
+	}
 	if err := resplit(tx, itemID); err != nil {
 		return err
 	}

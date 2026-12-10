@@ -23,6 +23,21 @@ func ColorName(rgba string) string {
 	if b[3] < 0x80 {
 		return "Clear"
 	}
+	// Greys first, by how light they are: against the palette a dark grey
+	// lands nearer a dark green or navy than it does plain grey.
+	if hi, lo := max(b[0], b[1], b[2]), min(b[0], b[1], b[2]); hi-lo <= 28 {
+		switch l := (int(b[0]) + int(b[1]) + int(b[2])) / 3; {
+		case l < 36:
+			return "Black"
+		case l < 96:
+			return "Dark Gray"
+		case l < 168:
+			return "Gray"
+		case l < 226:
+			return "Silver"
+		}
+		return "White"
+	}
 	best, bestD := "", 1<<30
 	for _, p := range palette {
 		dr, dg, db := int(b[0])-p.r, int(b[1])-p.g, int(b[2])-p.b
