@@ -35,6 +35,7 @@ type Server struct {
 	last *ScanResult
 
 	printer *printerLink
+	camera  cameraCache
 	mode    stationMode // chosen on the kiosk
 }
 
@@ -89,6 +90,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/backup", s.handleBackup)
 	mux.HandleFunc("GET /api/printer", s.handlePrinter)
 	mux.HandleFunc("GET /api/printer/raw", s.handlePrinterRaw)
+	mux.HandleFunc("GET /api/printer/now", s.handlePrinterNow)
+	mux.HandleFunc("GET /api/printer/camera", s.handlePrinterCamera)
 	mux.HandleFunc("POST /api/printer/add", s.handlePrinterAdd)
 	mux.HandleFunc("GET /api/prints", s.handlePrints)
 	mux.HandleFunc("DELETE /api/prints/{id}", s.handleDeletePrint)

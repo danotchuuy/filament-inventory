@@ -737,7 +737,47 @@ async function usage() {
   }));
 }
 
-const pages = { inventory, find, model, purchases, reorder, usage, racks, station, settings };
+// ---------- printer ----------
+const printerStates = { RUNNING: 'Printing', PREPARE: 'Preparing', PAUSE: 'Paused', FINISH: 'Finished', FAILED: 'Stopped', IDLE: 'Idle', SLICING: 'Slicing' };
+async function printer() {
+  clearInterval(printer.t);
+  main.innerHTML = `<div id="pr-status"></div><div class="panel" id="pr-cam" style="display:none"><h2>Camera</h2><img id="pr-img" alt="Printer camera" style="max-width:100%;border-radius:6px;display:block"></div>`;
+  const deg = (v, t) => v == null ? '–' : `${Math.round(v)}°C${t ? ` <span class="muted">→ ${Math.round(t)}°C</span>` : ''}`;
+  const left = m => m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+  const draw = n => {
+    const busy = ['RUNNING', 'PREPARE', 'PAUSE'].includes(n.state);
+    $('#pr-status').innerHTML = !n.configured ? '<div class="panel empty">No printer is set up. Add one under <a href="#settings">Settings</a>.</div>'
+      : !n.connected ? `<div class="panel empty"><b>Not connected.</b> ${esc(n.error || 'Trying…')}</div>`
+      : `<div class="panel"><h2>${esc(printerStates[n.state] || n.state || 'Waiting for the printer')} ${n.job && n.state !== 'IDLE' ? `<span class="muted" style="font-weight:400">${esc(n.job)}</span>` : ''}</h2>
+      ${busy || n.state === 'FAILED' ? `<div style="background:#e5e7eb;border-radius:6px;height:14px;overflow:hidden;margin:6px 0 10px"><div style="background:${n.state === 'FAILED' ? '#b91c1c' : '#2563eb'};height:100%;width:${Math.min(Math.max(n.percent, 0), 100)}%"></div></div>
+        <p>${n.percent}%${n.layers ? ` · layer ${n.layer} of ${n.layers}` : ''}${busy && n.remaining_min ? ` · ${left(n.remaining_min)} left, done about ${esc(new Date(Date.now() + n.remaining_min * 60000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}` : ''}</p>` : ''}
+      ${n.errors.length ? `<p><b>Printer reports a problem:</b> ${n.errors.map(esc).join(', ')}</p>` : ''}
+      <dl><dt>Nozzle</dt><dd>${deg(n.nozzle_c, n.nozzle_target_c)}${n.nozzle ? ` <span class="muted">${esc(n.nozzle)}</span>` : ''}</dd>
+        <dt>Bed</dt><dd>${deg(n.bed_c, n.bed_target_c)}</dd>
+        ${n.chamber_c == null ? '' : `<dt>Chamber</dt><dd>${deg(n.chamber_c)}</dd>`}
+        ${n.speed ? `<dt>Speed</dt><dd>${esc(n.speed)}</dd>` : ''}
+        ${n.active_slot ? `<dt>Feeding from</dt><dd>${esc(n.active_slot)}</dd>` : ''}
+        ${n.wifi ? `<dt>Wi-Fi</dt><dd>${esc(n.wifi)}</dd>` : ''}
+        ${n.storage ? `<dt>Storage</dt><dd>${esc(n.storage)}</dd>` : ''}
+        <dt>Last report</dt><dd>${esc(when(n.last_message || n.last_report)) || '–'}</dd></dl></div>
+      <div class="panel"><h2>Filament</h2>
+      ${n.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th></tr></thead><tbody>${n.trays.map(t => `<tr><td class="nowrap">${t.slot === n.active_slot ? '<b>' + esc(t.slot) + '</b> <span class="muted">feeding</span>' : esc(t.slot)}</td>
+        <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')} <span class="muted">not in the inventory</span>`}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
+      ${n.zones.map(z => `<p class="muted">${esc(z.slots.length && z.slots.every(x => x.includes(' / Slot ')) ? 'Slots ' + z.slots.map(x => x.split(' / Slot ')[1]).join(', ') : z.slots.join(', '))}: ${[z.humidity_pct == null ? '' : Math.round(z.humidity_pct) + '% humidity', z.temp_c == null ? '' : Math.round(z.temp_c) + '°C', z.drying ? 'drying' : ''].filter(Boolean).join(', ')}</p>`).join('')}</div>`;
+  };
+  // The picture is fetched and swapped in only once loaded, so a printer
+  // that offers none leaves the panel hidden.
+  const shot = () => {
+    const i = new Image();
+    i.onload = () => { if ($('#pr-img')) { $('#pr-img').src = i.src; $('#pr-cam').style.display = ''; } };
+    i.src = '/api/printer/camera?t=' + Date.now();
+  };
+  const refresh = async () => { draw(await api('GET', 'printer/now')); shot(); };
+  await refresh();
+  printer.t = setInterval(() => $('#pr-status') ? refresh().catch(() => { }) : clearInterval(printer.t), 3000);
+}
+
+const pages = { inventory, find, model, purchases, reorder, usage, printer, racks, station, settings };
 async function route() {
   const page = pages[location.hash.slice(1)] ? location.hash.slice(1) : 'inventory';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + page));

@@ -740,3 +740,30 @@ func TestSliceUpload(t *testing.T) {
 		t.Errorf("after delete: est %d", black.EstUsedG)
 	}
 }
+
+func TestPrinterNow(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := New(store, "", "test")
+	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","subtask_name":"box","mc_percent":75,"mc_remaining_time":32,"layer_num":76,"total_layer_num":116,
+		"nozzle_temper":199,"nozzle_target_temper":199,"bed_temper":70,"bed_target_temper":70,"spd_lvl":2,"wifi_signal":"-52dBm","nozzle_diameter":"0.4",
+		"hms":[{"attr":50336000,"code":131074}],"ipcam":{"rtsp_url":"disable"},
+		"device":{"ctc":{"info":{"temp":37}},"extruder":{"info":[{"snow":64256}]},"storage":[{"name":"usb","total":"30044160","used":"1929856"}]},
+		"ams":{"ams":[{"id":"32","zone_info":[{"humidity_raw":"28","temp":"33.0","zone_slots":[5,7],"dry_time":0}],"tray":[
+		{"id":"4","tray_uuid":"B8E8733DAE4240C3835AF487EB277519","tray_type":"PLA","tray_color":"000000FF"}]}]}}}`))
+	srv.printer.mu.Lock()
+	n := srv.printer.now()
+	srv.printer.mu.Unlock()
+	if n.State != "RUNNING" || n.Percent != 75 || n.Layers != 116 || *n.NozzleC != 199 || *n.ChamberC != 37 || n.Speed != "Standard" || n.ActiveSlot != "AMS 1 / Slot 5" {
+		t.Errorf("now: %+v", n)
+	}
+	if len(n.Errors) != 1 || n.Errors[0] != "HMS_0300_1100_0002_0002" {
+		t.Errorf("errors: %v", n.Errors)
+	}
+	if len(n.Zones) != 1 || *n.Zones[0].HumidityPct != 28 || len(n.Zones[0].Slots) != 2 || n.Zones[0].Slots[1] != "AMS 1 / Slot 8" || !strings.Contains(n.Storage, "28.7 GB") {
+		t.Errorf("zones %+v storage %q", n.Zones, n.Storage)
+	}
+}
