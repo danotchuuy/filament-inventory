@@ -9,7 +9,8 @@ const css = hex => /^[0-9a-f]{6,8}$/i.test(hex || '') ? '#' + hex : 'transparent
 const dark = hex => { const n = parseInt((hex || '').slice(0, 6), 16); return !isNaN(n) && (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) < 140; };
 const sw = sp => `<span class="sw" style="background:${css(sp.color_hex)}"></span>`;
 const name = sp => `${esc(sp.detail)} <span class="muted">${esc(sp.color_name)}</span>`;
-const grams = sp => sp.remaining_g == null ? '<span class="muted">not weighed</span>' : `${sp.remaining_g} g`;
+const grams = sp => sp.remaining_g == null ? '<span class="muted">not weighed</span>'
+  : sp.estimated ? `<span title="Estimated: ${sp.est_used_g} g printed since it was last weighed${sp.gross_g == null ? ', and it has never been weighed, so it is taken to have started full' : ''}">≈ ${sp.remaining_g} g</span>` : `${sp.remaining_g} g`;
 const where = sp => sp.location ? esc(sp.location) : '<span class="muted">not placed</span>';
 const when = t => t ? new Date(t).toLocaleString() : '';
 const money = (cents, cur = 'USD') => cents == null ? '' : new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(cents / 100);
@@ -669,13 +670,22 @@ async function reorder() {
 
 // ---------- usage ----------
 async function usage() {
-  const months = await api('GET', 'usage');
+  const [months, prints] = await Promise.all([api('GET', 'usage'), api('GET', 'prints')]);
+  const printPanel = prints.length ? `<div class="panel"><h2>Prints <span class="muted" style="font-weight:400">estimated from MakerWorld</span></h2>
+    <table><thead><tr><th>Print</th><th>Filament</th><th class="num">Used</th><th class="num">Cost</th></tr></thead><tbody>${prints.map(p => {
+      const rows = p.uses.length ? p.uses : [null];
+      return rows.map((u, i) => `<tr>${i ? '' : `<td rowspan="${rows.length}"><a href="https://makerworld.com/en/models/${p.design_id}" target="_blank" rel="noopener">${esc(p.name || 'Print')}</a>
+        <div class="muted" style="font-size:12px">${esc(when(p.at))}${p.uses.length > 1 ? ` · ${p.grams} g${p.cost_cents == null ? '' : ' · ' + esc(money(p.cost_cents))}` : ''}</div>${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note)}</div>` : ''}</td>`}
+        ${u ? `<td>${u.color_hex ? hexSw(u.color_hex) : ''}${esc(u.filament)} <span class="muted">${esc(u.slot)}${u.spool_id == null ? (u.slot ? ', ' : '') + 'roll not in the inventory' : ''}</span></td>
+        <td class="num">${u.grams} g</td><td class="num">${u.cost_cents == null ? '<span class="muted">–</span>' : esc(money(u.cost_cents))}</td>` : '<td colspan="3" class="muted">nothing counted</td>'}</tr>`).join('');
+    }).join('')}</tbody></table>
+    <p class="muted">Recorded by the printer link when a print started from MakerWorld ends. The grams are the designer's slice for each filament, taken off the roll that fed it until that roll is next weighed. Prints sent from a computer are not seen.</p></div>` : '';
   const label = m => new Date(m + '-15').toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
-  main.innerHTML = months.length ? months.map(m => `<div class="panel"><h2>${esc(label(m.month))} <span class="muted" style="font-weight:400">${m.grams} g used${m.cost_cents ? ' · ' + esc(money(m.cost_cents)) : ''}</span></h2>
+  main.innerHTML = printPanel + (months.length ? months.map(m => `<div class="panel"><h2>${esc(label(m.month))} <span class="muted" style="font-weight:400">${m.grams} g used${m.cost_cents ? ' · ' + esc(money(m.cost_cents)) : ''}</span></h2>
     <table><thead><tr><th>Filament</th><th class="num">Used</th><th class="num">Cost</th></tr></thead>
     <tbody>${m.filaments.map(f => `<tr><td>${sw(f)}${name(f)}</td><td class="num">${f.grams} g</td><td class="num">${f.cost_cents ? esc(money(f.cost_cents)) : '<span class="muted">–</span>'}</td></tr>`).join('')}</tbody></table></div>`).join('')
     + '<p class="muted">Usage is the drop in filament between one weighing of a roll and its next, counted in the month of the later one. Cost covers only rolls whose price is known.</p>'
-    : '<div class="panel empty">No usage recorded yet. It builds up as rolls come back from the printer and are weighed again.</div>';
+    : '<div class="panel empty">No usage recorded yet. It builds up as rolls come back from the printer and are weighed again.</div>');
 }
 
 const pages = { inventory, find, model, purchases, reorder, usage, racks, station, settings };

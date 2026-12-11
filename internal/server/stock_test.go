@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/danotchuuy/filament-inventory/internal/makerworld"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -516,5 +517,88 @@ func TestAddFromPrinter(t *testing.T) {
 		if sp.InPrinter != (sp.VariantID == "A00-W1") {
 			t.Errorf("after removal, %s in printer: %v", sp.VariantID, sp.InPrinter)
 		}
+	}
+}
+
+func TestPrintEstimate(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"id":3612021,"title":"Purge Bin","instances":[{"id":4139770,"profileId":1147749063,"title":"0.2mm",
+			"instanceFilaments":[{"type":"PLA","color":"#FFFFFF","usedG":"100"},{"type":"PLA","color":"#000000","usedG":"5"}],
+			"extention":{"modelInfo":{"plates":[{"index":1,"filaments":[
+				{"id":"1","type":"PLA","color":"#FFFFFF","usedG":"100"},{"id":"3","type":"PLA","color":"#000000","usedG":"5"}]}]}}}]}`))
+	}))
+	defer upstream.Close()
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := New(store, "", "test")
+	srv.mw.BaseURL = upstream.URL
+	trays := `"ams":{"ams":[{"id":"32","tray":[
+		{"id":"0","tray_uuid":"B8E8733DAE4240C3835AF487EB277519","tray_type":"PLA","tray_sub_brands":"PLA Basic","tray_id_name":"A00-K0","tray_color":"000000FF","tray_weight":"1000"},
+		{"id":"1","state":160},
+		{"id":"2","tray_uuid":"2E5FF34AE62E445CB7DDF735E9EED414","tray_type":"PLA","tray_sub_brands":"PLA Basic","tray_id_name":"A00-W1","tray_color":"FFFFFFFF","tray_weight":"1000"}]}]}`
+	srv.printer.report([]byte(`{"print":{` + trays + `}}`))
+	// Only the white roll is in the inventory, bought for 20.00.
+	if n, err := srv.addFromPrinter("2E5FF34AE62E445CB7DDF735E9EED414"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	store.Exec(`UPDATE spools SET cost_cents = 2000`)
+	running := `{"print":{"gcode_state":"RUNNING","job_id":"1552698039","design_id":"3612021","profile_id":"1147749063","plate_idx":1,
+		"subtask_name":"Purge Bin","mapping":[64768,65535,65280],"mc_percent":25}}`
+	srv.printer.report([]byte(running))
+	srv.printer.report([]byte(`{"print":{"mc_percent":60}}`))
+	wait := func(n int) []Print {
+		for i := 0; i < 100; i++ {
+			if l, _ := store.Prints(); len(l) == n {
+				return l
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		l, _ := store.Prints()
+		t.Fatalf("want %d prints, have %d", n, len(l))
+		return nil
+	}
+	if l, _ := store.Prints(); len(l) != 0 {
+		t.Fatalf("counted before the end: %+v", l)
+	}
+	srv.printer.report([]byte(`{"print":{"gcode_state":"FINISH","mc_percent":100,"job_id":"0","design_id":"","profile_id":""}}`))
+	l := wait(1)
+	p := l[0]
+	if p.Name != "Purge Bin" || p.Grams != 105 || len(p.Uses) != 2 || p.CostCents != nil {
+		t.Fatalf("print: %+v", p)
+	}
+	white, black := p.Uses[0], p.Uses[1]
+	if white.Slot != "AMS 1 / Slot 3" || white.Grams != 100 || white.SpoolID == nil || white.CostCents == nil || *white.CostCents != 200 || white.Filament != "PLA Basic White" {
+		t.Errorf("white: %+v", white)
+	}
+	if black.Slot != "AMS 1 / Slot 1" || black.Grams != 5 || black.SpoolID != nil {
+		t.Errorf("black: %+v", black)
+	}
+	sp, _ := store.Spool(*white.SpoolID)
+	if sp.EstUsedG != 100 || !sp.Estimated || sp.RemainingG == nil || *sp.RemainingG != 900 {
+		t.Errorf("roll after the print: est %d remaining %v", sp.EstUsedG, sp.RemainingG)
+	}
+	// The same end reported again, and a local print, count nothing more.
+	srv.printer.report([]byte(`{"print":{"gcode_state":"FINISH"}}`))
+	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","job_id":"0","design_id":"","profile_id":"","subtask_name":"Local"}}`))
+	srv.printer.report([]byte(`{"print":{"gcode_state":"FINISH"}}`))
+	// A failed print counts in proportion.
+	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","job_id":"77","design_id":"3612021","profile_id":"1147749063","plate_idx":1,"mapping":[64768,65535,65280]}}`))
+	srv.printer.report([]byte(`{"print":{"gcode_state":"FAILED","mc_percent":40}}`))
+	l = wait(2)
+	if l[0].Percent != 40 || l[0].Grams != 42 || !strings.Contains(l[0].Note, "40%") {
+		t.Errorf("failed print: %+v", l[0])
+	}
+	// Weighing the roll replaces the estimate.
+	if err := store.RecordWeight(sp.ID, 1100, false); err != nil {
+		t.Fatal(err)
+	}
+	if sp, _ = store.Spool(sp.ID); sp.EstUsedG != 0 || sp.Estimated || *sp.RemainingG != 1100-sp.TareG {
+		t.Errorf("after weighing: est %d remaining %d", sp.EstUsedG, *sp.RemainingG)
+	}
+	if slotKey(0x0102, nil) != "1/2" || slotKey(0xffff, nil) != "" || slotKey(0xf900, map[string]string{"32/0": ""}) != "32/6" {
+		t.Errorf("slot keys: %q %q", slotKey(0x0102, nil), slotKey(0xf900, map[string]string{"32/0": ""}))
 	}
 }

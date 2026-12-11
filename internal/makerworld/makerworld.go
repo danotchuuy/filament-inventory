@@ -34,9 +34,26 @@ type Profile struct {
 	WeightG   float64    `json:"weight_g"`
 	Default   bool       `json:"default"`
 	Filaments []Filament `json:"filaments"`
+	// ProfileID is the id a printer reports for a job sliced from this
+	// profile; it is not the id in the model's link.
+	ProfileID int64   `json:"profile_id"`
+	Plates    []Plate `json:"plates"`
 }
 
 // Kit is the "ready to build" pack some models link to in the Bambu store.
+// Plate is one build plate of a profile. Slot is the filament's number in
+// the sliced project, counted from 1: the place a printer's slot mapping
+// has for it.
+type Plate struct {
+	Index     int             `json:"index"`
+	Filaments []PlateFilament `json:"filaments"`
+}
+
+type PlateFilament struct {
+	Slot int `json:"slot"`
+	Filament
+}
+
 type Kit struct {
 	Title string `json:"title"`
 	SKU   string `json:"sku"`
@@ -169,14 +186,35 @@ type apiDesign struct {
 			Color string `json:"color"`
 			UsedG num    `json:"usedG"`
 		} `json:"instanceFilaments"`
+		ProfileID num `json:"profileId"`
 		Extention struct {
 			ModelInfo struct {
 				Compatibility struct {
 					Printer string `json:"devProductName"`
 				} `json:"compatibility"`
+				Plates []struct {
+					Index     num `json:"index"`
+					Filaments []struct {
+						ID    num    `json:"id"`
+						Type  string `json:"type"`
+						Color string `json:"color"`
+						UsedG num    `json:"usedG"`
+					} `json:"filaments"`
+				} `json:"plates"`
 			} `json:"modelInfo"`
 		} `json:"extention"`
 	} `json:"instances"`
+}
+
+func cleanHex(c string) string {
+	col := strings.ToLower(strings.TrimPrefix(c, "#"))
+	if len(col) == 8 {
+		col = col[:6]
+	}
+	if !hexRe.MatchString(col) {
+		return ""
+	}
+	return col
 }
 
 // Design fetches a model and its print profiles.
@@ -219,16 +257,18 @@ func (c *Client) Design(ctx context.Context, id int64) (*Design, error) {
 			ID: in.ID, Title: in.Title, WeightG: float64(in.Weight),
 			Printer: in.Extention.ModelInfo.Compatibility.Printer,
 			Default: in.IsDefault || in.ID == a.DefaultInstanceID, Filaments: []Filament{},
+			ProfileID: int64(in.ProfileID), Plates: []Plate{},
 		}
 		for _, f := range in.Filaments {
-			col := strings.ToLower(strings.TrimPrefix(f.Color, "#"))
-			if len(col) == 8 {
-				col = col[:6]
+			p.Filaments = append(p.Filaments, Filament{Type: strings.TrimSpace(f.Type), ColorHex: cleanHex(f.Color), UsedG: float64(f.UsedG)})
+		}
+		for _, pl := range in.Extention.ModelInfo.Plates {
+			plate := Plate{Index: int(pl.Index), Filaments: []PlateFilament{}}
+			for _, f := range pl.Filaments {
+				plate.Filaments = append(plate.Filaments, PlateFilament{int(f.ID),
+					Filament{Type: strings.TrimSpace(f.Type), ColorHex: cleanHex(f.Color), UsedG: float64(f.UsedG)}})
 			}
-			if !hexRe.MatchString(col) {
-				col = ""
-			}
-			p.Filaments = append(p.Filaments, Filament{Type: strings.TrimSpace(f.Type), ColorHex: col, UsedG: float64(f.UsedG)})
+			p.Plates = append(p.Plates, plate)
 		}
 		d.Profiles = append(d.Profiles, p)
 	}

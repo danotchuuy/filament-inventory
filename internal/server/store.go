@@ -67,6 +67,25 @@ CREATE TABLE IF NOT EXISTS weighings(
   at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS prints(
+  id INTEGER PRIMARY KEY,
+  job_id TEXT NOT NULL UNIQUE,
+  at TEXT NOT NULL,
+  name TEXT NOT NULL,
+  design_id INTEGER NOT NULL,
+  percent INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS print_usage(
+  id INTEGER PRIMARY KEY,
+  print_id INTEGER NOT NULL REFERENCES prints(id) ON DELETE CASCADE,
+  spool_id INTEGER REFERENCES spools(id) ON DELETE SET NULL,
+  filament TEXT NOT NULL,
+  color_hex TEXT NOT NULL DEFAULT '',
+  slot TEXT NOT NULL DEFAULT '',
+  grams INTEGER NOT NULL,
+  cost_cents INTEGER
+);
 CREATE TABLE IF NOT EXISTS states(
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
@@ -184,6 +203,10 @@ type Spool struct {
 	Sealed     bool   `json:"sealed"` // unopened: counted as full
 	TareG      int    `json:"tare_g"`
 	RemainingG *int   `json:"remaining_g"` // nil until the spool has been weighed
+	// Grams printed since the last weighing, by the printer link's
+	// estimate. Taken off RemainingG until the next weighing replaces it.
+	EstUsedG   int    `json:"est_used_g"`
+	Estimated  bool   `json:"estimated"`
 	Percent    *int   `json:"percent"`
 	Loc        *Loc   `json:"loc"`
 	Location   string `json:"location"`
@@ -229,6 +252,7 @@ func Open(path string) (*Store, error) {
 		{"order_items", "closed INTEGER NOT NULL DEFAULT 0"},
 		{"order_items", "gift INTEGER NOT NULL DEFAULT 0"},
 		{"spools", "in_printer INTEGER NOT NULL DEFAULT 0"},
+		{"spools", "est_used_g INTEGER NOT NULL DEFAULT 0"},
 		{"spools", "printer_slot TEXT NOT NULL DEFAULT ''"},
 		{"spools", "dried_at TEXT"},
 		{"spools", "opened_at TEXT"},
@@ -381,7 +405,7 @@ const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p
   p.color_hex, p.color2_hex, p.color_name, p.nominal_g, p.diameter_mm, p.length_m, p.dry_temp_c, p.dry_hours,
   p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
   p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id, p.unscanned,
-  p.in_printer, p.printer_slot, p.dried_at, p.opened_at,
+  p.in_printer, p.printer_slot, p.dried_at, p.opened_at, p.est_used_g,
   s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos, st.id, st.name, st.tare_g, st.sealed
   FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id
   LEFT JOIN states st ON st.id = p.state_id `
@@ -407,7 +431,7 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
 			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
 			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item, &p.Unscanned,
-			&p.InPrinter, &p.PrinterSlot, &dried, &opened,
+			&p.InPrinter, &p.PrinterSlot, &dried, &opened, &p.EstUsedG,
 			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos, &stateID, &stateName, &stateTare, &sealed); err != nil {
 			return nil, err
 		}
@@ -427,9 +451,14 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 		}
 		if gross.Valid {
 			g := int(gross.Int64)
-			rem := max(g-p.TareG, 0)
+			rem := max(g-p.TareG-p.EstUsedG, 0)
 			p.GrossG, p.RemainingG = &g, &rem
+		} else if p.EstUsedG > 0 && p.NominalG > 0 {
+			// Never weighed, but printed from: taken to have started full.
+			rem := max(p.NominalG-p.EstUsedG, 0)
+			p.RemainingG = &rem
 		}
+		p.Estimated = p.EstUsedG > 0
 		if p.Sealed && p.NominalG > 0 {
 			full := p.NominalG // an unopened roll is full; its wrapping makes the scale no guide
 			p.RemainingG = &full
@@ -553,7 +582,7 @@ func (s *Store) adoptUnscanned(t *bambu.Tag) (int64, error) {
 // is changed on its knob, and that is still the same weighing.
 func (s *Store) RecordWeight(id int64, gross int, amend bool) error {
 	at := now()
-	if _, err := s.db.Exec(`UPDATE spools SET gross_g=?, weighed_at=?, updated_at=? WHERE id=?`, gross, at, at, id); err != nil {
+	if _, err := s.db.Exec(`UPDATE spools SET gross_g=?, weighed_at=?, est_used_g=0, updated_at=? WHERE id=?`, gross, at, at, id); err != nil {
 		return err
 	}
 	if amend {

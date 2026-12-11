@@ -77,6 +77,8 @@ Under **Settings → Printer link**, enter the printer's IP address, serial numb
 
 A loaded roll the inventory does not have is listed with what the printer knows about it and an **Add to inventory** button. The roll is added as in the printer, with its filament details from the printer and its cost if it matches a purchase that was waiting; it has no weight until it is next weighed at the station.
 
+When a print started from MakerWorld ends, the link looks up the grams MakerWorld lists for each filament of that profile's plate and takes them off the rolls that fed it. This is an estimate, the designer's slice and not what this printer measured: the roll's remaining weight shows with a ≈ until it is next weighed, which replaces the estimate. A roll that has never been weighed is taken to have started full. The prints are listed on **Usage**. Prints sent from a computer carry no MakerWorld ids and are not counted.
+
 This follows the layout Bambu Lab printers have used so far. It has been tried against an H3C with its built-in nine-slot AMS and no other model, and others may report their AMS differently; if the slots on the Settings page look wrong, the **Raw report** link there shows what the printer sent. Rolls without a Bambu tag are not seen.
 
 ## Build the station

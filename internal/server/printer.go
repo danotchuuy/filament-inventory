@@ -52,6 +52,7 @@ type printerLink struct {
 	client mqtt.Client
 	status PrinterStatus
 	slots  map[string]string         // slot key -> tray uid, merged from reports
+	job    *printJob                 // the MakerWorld print in progress, if any
 	detail map[string]map[string]any // tray uid -> what the printer said about that roll
 	state  map[string]any            // everything the printer has sent since connecting, merged; for troubleshooting
 
@@ -225,7 +226,15 @@ func (p *printerLink) report(payload []byte) {
 		}
 		mergeInto(p.state, m)
 	}
+	done, percent := p.trackJob()
 	p.mu.Unlock()
+	if done != nil {
+		go func() {
+			if err := p.srv.recordPrint(done, percent); err != nil {
+				log.Printf("printer link: print %q: %v", done.Name, err)
+			}
+		}()
+	}
 	seen := map[string]string{}
 	readTrays(msg, seen)
 	if len(seen) == 0 {
