@@ -29,11 +29,13 @@ type PrinterTray struct {
 }
 
 type PrinterStatus struct {
-	Configured bool          `json:"configured"`
-	Connected  bool          `json:"connected"`
-	Error      string        `json:"error,omitempty"`
-	LastReport string        `json:"last_report,omitempty"`
-	Trays      []PrinterTray `json:"trays"`
+	Configured  bool          `json:"configured"`
+	Connected   bool          `json:"connected"`
+	Error       string        `json:"error,omitempty"`
+	LastReport  string        `json:"last_report,omitempty"` // last message that mentioned filament slots
+	Messages    int           `json:"messages"`              // everything received since connecting
+	LastMessage string        `json:"last_message,omitempty"`
+	Trays       []PrinterTray `json:"trays"`
 }
 
 type printerLink struct {
@@ -43,7 +45,7 @@ type printerLink struct {
 	client mqtt.Client
 	status PrinterStatus
 	slots  map[string]string // slot key -> tray uid, merged from reports
-	raw    json.RawMessage   // the last report that mentioned the AMS, kept for troubleshooting
+	state  map[string]any    // everything the printer has sent since connecting, merged; for troubleshooting
 
 	lastLogged string // so a printer that is switched off does not fill the log
 }
@@ -53,7 +55,7 @@ type printerLink struct {
 func (p *printerLink) restart(st Settings) {
 	p.mu.Lock()
 	old := p.client
-	p.client, p.slots, p.raw = nil, nil, nil
+	p.client, p.slots, p.state = nil, nil, nil
 	p.status = PrinterStatus{Configured: st.PrinterHost != "" && st.PrinterSerial != "" && st.PrinterCode != "", Trays: []PrinterTray{}}
 	configured := p.status.Configured
 	p.mu.Unlock()
@@ -191,6 +193,16 @@ func (p *printerLink) report(payload []byte) {
 	if json.Unmarshal(payload, &msg) != nil {
 		return
 	}
+	p.mu.Lock()
+	p.status.Messages++
+	p.status.LastMessage = now()
+	if m, ok := msg.(map[string]any); ok {
+		if p.state == nil {
+			p.state = map[string]any{}
+		}
+		mergeInto(p.state, m)
+	}
+	p.mu.Unlock()
 	seen := map[string]string{}
 	readTrays(msg, seen)
 	if len(seen) == 0 {
@@ -210,7 +222,6 @@ func (p *printerLink) report(payload []byte) {
 			loaded[uid] = slotName(unit, tray)
 		}
 	}
-	p.raw = append(json.RawMessage(nil), payload...)
 	p.status.LastReport = now()
 	p.mu.Unlock()
 
@@ -288,11 +299,28 @@ func (s *Server) handlePrinter(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
-// handlePrinterRaw returns the last AMS report as the printer sent it, for
-// working out a model whose layout is not understood.
+// mergeInto lays a message over what earlier ones said. Printers send the
+// whole state once and then only what changed.
+func mergeInto(dst, src map[string]any) {
+	for k, v := range src {
+		if sm, ok := v.(map[string]any); ok {
+			if dm, ok := dst[k].(map[string]any); ok {
+				mergeInto(dm, sm)
+				continue
+			}
+		}
+		dst[k] = v
+	}
+}
+
+// handlePrinterRaw returns everything the printer has reported since the
+// link connected, for working out a model whose layout is not understood.
 func (s *Server) handlePrinterRaw(w http.ResponseWriter, r *http.Request) {
 	s.printer.mu.Lock()
-	raw := s.printer.raw
+	var raw []byte
+	if s.printer.state != nil {
+		raw, _ = json.MarshalIndent(s.printer.state, "", " ")
+	}
 	s.printer.mu.Unlock()
 	if raw == nil {
 		fail(w, http.StatusNotFound, "no report from the printer yet")

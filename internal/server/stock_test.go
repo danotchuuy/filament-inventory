@@ -419,3 +419,12 @@ func TestGiftCost(t *testing.T) {
 		t.Errorf("gift on order: %v %q", r.CostCents, r.CostFrom)
 	}
 }
+
+func TestMergeInto(t *testing.T) {
+	dst := map[string]any{"print": map[string]any{"a": 1.0, "ams": map[string]any{"x": 1.0}}}
+	mergeInto(dst, map[string]any{"print": map[string]any{"b": 2.0, "ams": map[string]any{"y": 2.0}}})
+	p := dst["print"].(map[string]any)
+	if p["a"] != 1.0 || p["b"] != 2.0 || len(p["ams"].(map[string]any)) != 2 {
+		t.Errorf("merged: %v", dst)
+	}
+}

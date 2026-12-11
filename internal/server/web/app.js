@@ -600,8 +600,8 @@ async function settings() {
       <label>Access code <input id="p-code" type="password" placeholder="${st.printer_code_set ? 'saved; type to change' : ''}" style="width:160px" autocomplete="off"></label>
       <button class="primary" id="p-link">Save</button>
     </div>
-    <p>${!pr.configured ? '<span class="muted">Not set up.</span>' : pr.connected ? `Connected.${pr.last_report ? ' Last report ' + esc(when(pr.last_report)) + '.' : ' Waiting for the first report.'}` : `<b>Not connected.</b> ${esc(pr.error || 'Trying…')}`}
-      ${pr.last_report ? ' <a href="/api/printer/raw" target="_blank" rel="noopener">Raw report</a>' : ''}</p>
+    <p>${!pr.configured ? '<span class="muted">Not set up.</span>' : pr.connected ? `Connected.${pr.last_report ? ' Last report ' + esc(when(pr.last_report)) + '.' : pr.messages ? ` ${pr.messages} messages received, none listing filament slots.` : ' Nothing received yet: if this stays, check the serial number.'}` : `<b>Not connected.</b> ${esc(pr.error || 'Trying…')}`}
+      ${pr.messages ? ' <a href="/api/printer/raw" target="_blank" rel="noopener">Raw report</a>' : ''}</p>
     ${pr.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th></tr></thead><tbody>${pr.trays.map(t => `<tr><td>${esc(t.slot)}</td><td>${t.spool_id ? esc(t.name) : `<span class="muted">not in the inventory (${esc(t.tray_uid.slice(0, 12))}…)</span>`}</td></tr>`).join('')}</tbody></table>` : ''}</div>
     <div class="panel"><h2>Backup</h2>
     <p class="muted">A copy of the database is also saved once a day in the <code>backups</code> folder of the data volume; the last seven are kept. Uploaded invoice PDFs are not in the database: they are in the <code>invoices</code> folder beside it.</p>
