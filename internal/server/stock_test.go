@@ -446,3 +446,75 @@ func TestH3CTrays(t *testing.T) {
 		t.Errorf("slot name: %q", got)
 	}
 }
+
+func TestAddFromPrinter(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := New(store, "", "test")
+	h := srv.Handler()
+	call := func(method, path, body string, out any) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if out != nil {
+			json.Unmarshal(rec.Body.Bytes(), out)
+		}
+		return rec.Code
+	}
+	call("POST", "/api/orders", `{"order_no":"T1","ordered_at":"2026-12-04","items":[{"product":"PLA Basic","name":"Jade White","code":"A00-W1","qty":1,"unit_cost_cents":1228}]}`, nil)
+	srv.printer.report([]byte(`{"print":{"ams":{"ams":[{"id":"32","tray":[
+		{"id":"0","state":443,"tray_uuid":"B8E8733DAE4240C3835AF487EB277519","tag_uid":"8AB090C000000100","tray_type":"PLA","tray_sub_brands":"PLA Basic",
+		 "tray_id_name":"A00-K0","tray_info_idx":"GFA00","tray_color":"000000FF","cols":["000000FF"],"tray_weight":"1000","tray_diameter":"1.75","remain":100,"total_len":330000,"nozzle_temp_max":"230"},
+		{"id":"1","print_status":0,"state":160},
+		{"id":"2","state":443,"tray_uuid":"2E5FF34AE62E445CB7DDF735E9EED414","tray_type":"PLA","tray_sub_brands":"PLA Basic","tray_id_name":"A00-W1","tray_color":"FFFFFFFF","tray_weight":"1000","remain":62}]}]}}}`))
+	var st PrinterStatus
+	call("GET", "/api/printer", "", &st)
+	if len(st.Trays) != 2 || st.Trays[0].Filament != "PLA Basic Black" || st.Trays[0].Remain == nil || *st.Trays[0].Remain != 100 || st.Trays[0].SpoolID != 0 {
+		t.Fatalf("before: %+v", st.Trays)
+	}
+	var res struct {
+		Added   int           `json:"added"`
+		Printer PrinterStatus `json:"printer"`
+	}
+	if code := call("POST", "/api/printer/add", `{"tray_uid":"B8E8733DAE4240C3835AF487EB277519"}`, &res); code != 200 || res.Added != 1 {
+		t.Fatalf("add one: %d %+v", code, res)
+	}
+	if res.Printer.Trays[0].SpoolID == 0 || res.Printer.Trays[1].SpoolID != 0 {
+		t.Errorf("after one: %+v", res.Printer.Trays)
+	}
+	if code := call("POST", "/api/printer/add", `{}`, &res); code != 200 || res.Added != 1 {
+		t.Fatalf("add the rest: %d %+v", code, res)
+	}
+	if code := call("POST", "/api/printer/add", `{"tray_uid":"00FF"}`, nil); code != 422 {
+		t.Errorf("unknown roll: %d", code)
+	}
+	spools, _ := store.Spools(``)
+	if len(spools) != 2 {
+		t.Fatalf("%d spools", len(spools))
+	}
+	for _, sp := range spools {
+		if !sp.InPrinter || sp.PrinterSlot == "" || sp.GrossG != nil || sp.Loc != nil || sp.StateID == nil || sp.TrayUID != strings.ToLower(sp.TrayUID) {
+			t.Errorf("roll %s: in printer %v slot %q gross %v", sp.VariantID, sp.InPrinter, sp.PrinterSlot, sp.GrossG)
+		}
+		switch sp.VariantID {
+		case "A00-K0":
+			if sp.PrinterSlot != "AMS 1 / Slot 1" || sp.TagUID != "8ab090c0" || sp.NominalG != 1000 || sp.LengthM != 330 || sp.CostCents != nil {
+				t.Errorf("black: %+v", sp)
+			}
+		case "A00-W1": // was on order, and is part-used
+			if sp.CostCents == nil || *sp.CostCents != 1228 || sp.ColorName != "Jade White" {
+				t.Errorf("white: cost %v name %q", sp.CostCents, sp.ColorName)
+			}
+		}
+	}
+	// Pulled out of the printer: checked in again.
+	srv.printer.report([]byte(`{"print":{"ams":{"ams":[{"id":"32","tray":[{"id":"0","print_status":0,"state":160}]}]}}}`))
+	spools, _ = store.Spools(``)
+	for _, sp := range spools {
+		if sp.InPrinter != (sp.VariantID == "A00-W1") {
+			t.Errorf("after removal, %s in printer: %v", sp.VariantID, sp.InPrinter)
+		}
+	}
+}

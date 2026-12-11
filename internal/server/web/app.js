@@ -602,10 +602,21 @@ async function settings() {
     </div>
     <p>${!pr.configured ? '<span class="muted">Not set up.</span>' : pr.connected ? `Connected.${pr.last_report ? ' Last report ' + esc(when(pr.last_report)) + '.' : pr.messages ? ` ${pr.messages} messages received, none listing filament slots.` : ' Nothing received yet: if this stays, check the serial number.'}` : `<b>Not connected.</b> ${esc(pr.error || 'Trying…')}`}
       ${pr.messages ? ' <a href="/api/printer/raw" target="_blank" rel="noopener">Raw report</a>' : ''}</p>
-    ${pr.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th></tr></thead><tbody>${pr.trays.map(t => `<tr><td>${esc(t.slot)}</td><td>${t.spool_id ? esc(t.name) : `<span class="muted">not in the inventory (${esc(t.tray_uid.slice(0, 12))}…)</span>`}</td></tr>`).join('')}</tbody></table>` : ''}</div>
+    ${pr.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th></th></tr></thead><tbody>${pr.trays.map(t => `<tr><td class="nowrap">${esc(t.slot)}</td>
+      <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')}${t.remain == null ? '' : `, ${t.remain}% left`} <span class="muted">not in the inventory</span>`}</td>
+      <td>${t.spool_id ? '' : `<button class="p-add" data-uid="${esc(t.tray_uid)}">Add to inventory</button>`}</td></tr>`).join('')}</tbody></table>
+      ${pr.trays.filter(t => !t.spool_id).length > 1 ? '<p><button id="p-add-all">Add all to inventory</button></p>' : ''}
+      ${pr.trays.some(t => !t.spool_id) ? '<p class="muted">A roll added from the printer is marked as in the printer and has no weight until it is next weighed at the station.</p>' : ''}` : ''}</div>
     <div class="panel"><h2>Backup</h2>
     <p class="muted">A copy of the database is also saved once a day in the <code>backups</code> folder of the data volume; the last seven are kept. Uploaded invoice PDFs are not in the database: they are in the <code>invoices</code> folder beside it.</p>
     <a class="button" href="/api/backup" download>Download the database</a></div>`;
+  const addRolls = uid => guard(async () => {
+    const r = await api('POST', 'printer/add', { tray_uid: uid });
+    toast(r.added === 1 ? 'Added 1 roll' : `Added ${r.added} rolls`);
+    settings();
+  });
+  document.querySelectorAll('.p-add').forEach(b => { b.onclick = addRolls(b.dataset.uid); });
+  if ($('#p-add-all')) $('#p-add-all').onclick = addRolls('');
   $('#g-save').onclick = guard(async () => {
     await api('PUT', 'settings', { empty_below_g: Number($('#g-empty').value), empty_spools: Number($('#g-spools').value), dry_days: Number($('#g-dry').value) });
     toast('Saved');

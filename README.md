@@ -75,7 +75,9 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
 
 Under **Settings → Printer link**, enter the printer's IP address, serial number and LAN access code. The server then listens to the printer's own status feed on the local network (MQTT over TLS on port 8883, read only) and, when a tagged roll appears in an AMS slot, marks it as in the printer with the slot it is in; when it disappears, the mark is removed and the roll has no location until it is next scanned. It acts only on changes, because a printer keeps showing a slot's last roll after it is pulled out, so a roll scanned back at the station stays on its rack.
 
-This follows the layout Bambu Lab printers have used so far. It has not been tried against a real printer, and newer models may report their AMS differently; if the slots on the Settings page look wrong, the **Raw report** link there shows what the printer sent. Rolls without a Bambu tag are not seen.
+A loaded roll the inventory does not have is listed with what the printer knows about it and an **Add to inventory** button. The roll is added as in the printer, with its filament details from the printer and its cost if it matches a purchase that was waiting; it has no weight until it is next weighed at the station.
+
+This follows the layout Bambu Lab printers have used so far. It has been tried against an H3C with its built-in nine-slot AMS and no other model, and others may report their AMS differently; if the slots on the Settings page look wrong, the **Raw report** link there shows what the printer sent. Rolls without a Bambu tag are not seen.
 
 ## Build the station
 

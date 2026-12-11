@@ -89,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/backup", s.handleBackup)
 	mux.HandleFunc("GET /api/printer", s.handlePrinter)
 	mux.HandleFunc("GET /api/printer/raw", s.handlePrinterRaw)
+	mux.HandleFunc("POST /api/printer/add", s.handlePrinterAdd)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})

@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+
+	"github.com/danotchuuy/filament-inventory/internal/bambu"
 )
 
 // A Bambu Lab printer publishes its state, including what is loaded in each
@@ -26,6 +29,10 @@ type PrinterTray struct {
 	TrayUID string `json:"tray_uid"` // the same id the station reads from the tag
 	SpoolID int64  `json:"spool_id,omitempty"`
 	Name    string `json:"name,omitempty"`
+	// What the printer says is loaded, for a roll the inventory does not have.
+	Filament string `json:"filament,omitempty"`
+	ColorHex string `json:"color_hex,omitempty"`
+	Remain   *int   `json:"remain,omitempty"` // percent, the printer's estimate
 }
 
 type PrinterStatus struct {
@@ -44,8 +51,9 @@ type printerLink struct {
 	mu     sync.Mutex
 	client mqtt.Client
 	status PrinterStatus
-	slots  map[string]string // slot key -> tray uid, merged from reports
-	state  map[string]any    // everything the printer has sent since connecting, merged; for troubleshooting
+	slots  map[string]string         // slot key -> tray uid, merged from reports
+	detail map[string]map[string]any // tray uid -> what the printer said about that roll
+	state  map[string]any            // everything the printer has sent since connecting, merged; for troubleshooting
 
 	lastLogged string // so a printer that is switched off does not fill the log
 }
@@ -55,7 +63,7 @@ type printerLink struct {
 func (p *printerLink) restart(st Settings) {
 	p.mu.Lock()
 	old := p.client
-	p.client, p.slots, p.state = nil, nil, nil
+	p.client, p.slots, p.state, p.detail = nil, nil, nil, nil
 	p.status = PrinterStatus{Configured: st.PrinterHost != "" && st.PrinterSerial != "" && st.PrinterCode != "", Trays: []PrinterTray{}}
 	configured := p.status.Configured
 	p.mu.Unlock()
@@ -230,6 +238,21 @@ func (p *printerLink) report(payload []byte) {
 	for k, uid := range seen {
 		p.slots[k] = uid
 	}
+	if p.detail == nil {
+		p.detail = map[string]map[string]any{}
+	}
+	trayDetails(msg, p.detail)
+	p.status.LastReport = now()
+	p.mu.Unlock()
+	if err := p.refresh(); err != nil {
+		log.Printf("printer link: %v", err)
+	}
+}
+
+// refresh brings the inventory and the status in line with the slots as
+// last reported.
+func (p *printerLink) refresh() error {
+	p.mu.Lock()
 	loaded := map[string]string{} // tray uid -> slot name
 	for k, uid := range p.slots {
 		if !blankUID(uid) {
@@ -237,17 +260,194 @@ func (p *printerLink) report(payload []byte) {
 			loaded[uid] = slotName(unit, tray)
 		}
 	}
-	p.status.LastReport = now()
 	p.mu.Unlock()
-
 	trays, err := p.srv.applyTrays(loaded)
 	if err != nil {
-		log.Printf("printer link: %v", err)
-		return
+		return err
 	}
 	p.mu.Lock()
+	for i := range trays {
+		if d := p.detail[trays[i].TrayUID]; d != nil && trays[i].SpoolID == 0 {
+			tag, remain := trayTag(trays[i].TrayUID, d)
+			trays[i].Filament = strings.TrimSpace(tag.Detail + " " + ColorName(tag.ColorHex))
+			trays[i].ColorHex, trays[i].Remain = tag.ColorHex, remain
+		}
+	}
 	p.status.Trays = trays
 	p.mu.Unlock()
+	return nil
+}
+
+// trayDetails collects, per roll id, the fields a report gives for a
+// loaded tray. Later reports add to earlier ones.
+func trayDetails(v any, into map[string]map[string]any) {
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			trayDetails(e, into)
+		}
+	case map[string]any:
+		if uid, ok := x["tray_uuid"].(string); ok && !blankUID(uid) {
+			uid = strings.ToUpper(uid)
+			if into[uid] == nil {
+				into[uid] = map[string]any{}
+			}
+			for k, e := range x {
+				into[uid][k] = e
+			}
+		}
+		for _, e := range x {
+			trayDetails(e, into)
+		}
+	}
+}
+
+// trayTag turns the printer's description of a loaded roll into what the
+// station would have read from its tag, plus the printer's estimate of how
+// much is left, in percent.
+func trayTag(uid string, d map[string]any) (*bambu.Tag, *int) {
+	str := func(k string) string { s, _ := d[k].(string); return strings.TrimSpace(s) }
+	num := func(k string) float64 {
+		switch x := d[k].(type) {
+		case float64:
+			return x
+		case string:
+			f, _ := strconv.ParseFloat(strings.TrimSpace(x), 64)
+			return f
+		}
+		return 0
+	}
+	// Stored in lower case, as the station reads it, so a later scan of
+	// the same roll finds this record.
+	t := &bambu.Tag{TrayUID: strings.ToLower(uid), TagUID: strings.ToLower(str("tag_uid")),
+		MaterialID: str("tray_info_idx"), VariantID: str("tray_id_name"), Material: str("tray_type"), Detail: str("tray_sub_brands"),
+		ColorHex: strings.ToLower(str("tray_color")), NominalG: int(num("tray_weight")), DiameterMM: num("tray_diameter"),
+		DryTempC: int(num("drying_temp")), DryHours: int(num("drying_time")), BedTempC: int(num("bed_temp")),
+		HotendMinC: int(num("nozzle_temp_min")), HotendMaxC: int(num("nozzle_temp_max")), LengthM: int(num("total_len") / 1000)}
+	if len(t.TagUID) > 8 {
+		t.TagUID = t.TagUID[:8]
+	}
+	if t.Detail == "" {
+		t.Detail = t.Material
+	}
+	if t.NominalG == 0 {
+		t.NominalG = 1000
+	}
+	if cols, ok := d["cols"].([]any); ok && len(cols) > 1 {
+		t.Color2Hex, _ = cols[1].(string)
+		t.Color2Hex = strings.ToLower(t.Color2Hex)
+	}
+	var remain *int
+	if _, ok := d["remain"]; ok && num("remain") >= 0 {
+		r := int(num("remain"))
+		remain = &r
+	}
+	return t, remain
+}
+
+// addFromPrinter puts loaded rolls the inventory does not have into it,
+// as in the printer: the one with the given id, or all of them when it is
+// blank. It returns how many were added.
+func (s *Server) addFromPrinter(uid string) (int, error) {
+	p := s.printer
+	p.mu.Lock()
+	var tags []*bambu.Tag
+	var remains []*int
+	var slots []string
+	for k, u := range p.slots {
+		if blankUID(u) || (uid != "" && !strings.EqualFold(u, uid)) || p.detail[u] == nil {
+			continue
+		}
+		unit, tray, _ := strings.Cut(k, "/")
+		tag, remain := trayTag(u, p.detail[u])
+		tags, remains, slots = append(tags, tag), append(remains, remain), append(slots, slotName(unit, tray))
+	}
+	p.mu.Unlock()
+	if uid != "" && len(tags) == 0 {
+		return 0, badRequest{errors.New("the printer does not report that roll as loaded")}
+	}
+	added := 0
+	s.mu.Lock()
+	for i, tag := range tags {
+		ok, err := s.addPrinterRoll(tag, remains[i], slots[i])
+		if err != nil {
+			s.mu.Unlock()
+			return added, err
+		}
+		if ok {
+			added++
+		}
+	}
+	s.mu.Unlock()
+	return added, p.refresh()
+}
+
+// addPrinterRoll adds one roll, unless the inventory already has it. The
+// caller holds s.mu.
+func (s *Server) addPrinterRoll(tag *bambu.Tag, remain *int, slot string) (bool, error) {
+	var n int
+	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM spools WHERE UPPER(tray_uid) = UPPER(?)`, tag.TrayUID).Scan(&n); err != nil || n > 0 {
+		return false, err
+	}
+	id, created, _, err := s.store.UpsertTag(tag, "spool")
+	if err != nil {
+		return false, err
+	}
+	// It may be one of the rolls waiting on the purchases stack, which
+	// gives it a cost.
+	if created {
+		item, err := s.store.MatchPending(tag.VariantID, tag.Detail)
+		if err != nil {
+			return false, err
+		}
+		if item != nil {
+			if err := s.store.LinkSpool(id, item.ID); err != nil && !errors.Is(err, ErrNonePending) {
+				return false, err
+			}
+		}
+	}
+	sp, err := s.store.Spool(id)
+	if err != nil {
+		return false, err
+	}
+	states, err := s.store.States()
+	if err != nil {
+		return false, err
+	}
+	// It is loaded, so it is open; part-used if the printer says so.
+	state := defaultState(states, sp.Form, false)
+	if used := usedState(states); used != nil && remain != nil && *remain < 100 {
+		state = used
+	}
+	if state != nil {
+		if err := s.store.setState(sp, state); err != nil {
+			return false, err
+		}
+	}
+	return true, s.store.Exec(`UPDATE spools SET in_printer = 1, printer_slot = ?, slot_id = NULL, updated_at = ? WHERE id = ?`, slot, now(), id)
+}
+
+func (s *Server) handlePrinterAdd(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TrayUID string `json:"tray_uid"` // blank adds every loaded roll the inventory lacks
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	n, err := s.addFromPrinter(req.TrayUID)
+	var br badRequest
+	if errors.As(err, &br) {
+		fail(w, http.StatusUnprocessableEntity, "%v", br.error)
+		return
+	}
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	s.printer.mu.Lock()
+	st := s.printer.status
+	s.printer.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"added": n, "printer": st})
 }
 
 // applyTrays brings the inventory in line with what the printer has loaded.
