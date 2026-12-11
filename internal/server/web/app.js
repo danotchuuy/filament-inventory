@@ -669,23 +669,72 @@ async function reorder() {
 }
 
 // ---------- usage ----------
+async function uploadSlice(file, printId) {
+  const r = await fetch('/api/slices?name=' + encodeURIComponent(file.name) + (printId ? '&print=' + printId : ''), { method: 'POST', body: file });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(data?.error || r.statusText);
+  return data;
+}
 async function usage() {
-  const [months, prints] = await Promise.all([api('GET', 'usage'), api('GET', 'prints')]);
-  const printPanel = prints.length ? `<div class="panel"><h2>Prints <span class="muted" style="font-weight:400">estimated from MakerWorld</span></h2>
-    <table><thead><tr><th>Print</th><th>Filament</th><th class="num">Used</th><th class="num">Cost</th></tr></thead><tbody>${prints.map(p => {
+  const [months, prints, slices, spools] = await Promise.all([api('GET', 'usage'), api('GET', 'prints'), api('GET', 'slices'), api('GET', 'spools')]);
+  const rolls = spools.filter(sp => !sp.archived).sort((x, y) => (y.in_printer - x.in_printer) || (x.detail + x.color_name).localeCompare(y.detail + y.color_name));
+  const source = p => p.source === 'slice' ? 'from its sliced file' : p.source === 'makerworld' ? 'estimated from MakerWorld' : '';
+  const printPanel = `<div class="panel"><h2>Prints</h2>
+    ${prints.length ? `<table><thead><tr><th>Print</th><th>Filament</th><th class="num">Used</th><th class="num">Cost</th><th></th></tr></thead><tbody>${prints.map(p => {
       const rows = p.uses.length ? p.uses : [null];
-      return rows.map((u, i) => `<tr>${i ? '' : `<td rowspan="${rows.length}"><a href="https://makerworld.com/en/models/${p.design_id}" target="_blank" rel="noopener">${esc(p.name || 'Print')}</a>
-        <div class="muted" style="font-size:12px">${esc(when(p.at))}${p.uses.length > 1 ? ` · ${p.grams} g${p.cost_cents == null ? '' : ' · ' + esc(money(p.cost_cents))}` : ''}</div>${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note)}</div>` : ''}</td>`}
+      const title = p.design_id ? `<a href="https://makerworld.com/en/models/${p.design_id}" target="_blank" rel="noopener">${esc(p.name || 'Print')}</a>` : esc(p.name || 'Print');
+      return rows.map((u, i) => `<tr>${i ? '' : `<td rowspan="${rows.length}">${title}
+        <div class="muted" style="font-size:12px">${esc(when(p.at))}${source(p) ? ' · ' + source(p) : ''}${p.uses.length > 1 ? ` · ${p.grams} g${p.cost_cents == null ? '' : ' · ' + esc(money(p.cost_cents))}` : ''}</div>${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note)}</div>` : ''}</td>`}
         ${u ? `<td>${u.color_hex ? hexSw(u.color_hex) : ''}${esc(u.filament)} <span class="muted">${esc(u.slot)}${u.spool_id == null ? (u.slot ? ', ' : '') + 'roll not in the inventory' : ''}</span></td>
-        <td class="num">${u.grams} g</td><td class="num">${u.cost_cents == null ? '<span class="muted">–</span>' : esc(money(u.cost_cents))}</td>` : '<td colspan="3" class="muted">nothing counted</td>'}</tr>`).join('');
-    }).join('')}</tbody></table>
-    <p class="muted">Recorded by the printer link when a print started from MakerWorld ends. The grams are the designer's slice for each filament, taken off the roll that fed it until that roll is next weighed. Prints sent from a computer are not seen.</p></div>` : '';
+        <td class="num">${u.grams} g</td><td class="num">${u.cost_cents == null ? '<span class="muted">–</span>' : esc(money(u.cost_cents))}</td>`
+        : `<td colspan="3">${p.pending ? `<label class="muted">Sliced file <input data-print-file="${p.id}" type="file" accept=".3mf"></label>` : '<span class="muted">nothing counted</span>'}</td>`}
+        ${i ? '' : `<td rowspan="${rows.length}"><button data-del-print="${p.id}" title="Remove this print and give its grams back to the rolls">Remove</button></td>`}</tr>`).join('');
+    }).join('')}</tbody></table>` : '<div class="empty">No prints recorded yet.</div>'}
+    <p class="muted">The printer link records each print as it ends and charges it to the rolls that fed it: from the print's sliced file when one of the same name has been uploaded below, else from MakerWorld's figures when the print was started from there. The grams come off each roll until it is next weighed.</p></div>`;
+  const slicePanel = `<div class="panel"><h2>Sliced files</h2>
+    <div class="row" style="margin-bottom:12px"><label>Upload a sliced file (.gcode.3mf) <input id="sl-file" type="file" accept=".3mf"></label></div>
+    ${slices.length ? `<table><thead><tr><th>File</th><th>Plate</th><th>Filament</th><th class="num">Grams</th><th>Roll</th><th></th></tr></thead><tbody>${slices.map(sl => sl.plates.map((pl, pi) => {
+      const fils = pl.filaments.length ? pl.filaments : [null];
+      return fils.map((f, fi) => `<tr>
+        ${pi || fi ? '' : `<td rowspan="${sl.plates.reduce((t, x) => t + Math.max(x.filaments.length, 1), 0)}">${esc(sl.name)}<div class="muted" style="font-size:12px">${esc(when(sl.at))}</div>
+          <button data-del-slice="${sl.id}" style="margin-top:6px">Delete</button></td>`}
+        ${fi ? '' : `<td rowspan="${fils.length}">${pl.index}</td>`}
+        ${f ? `<td>${f.color_hex ? hexSw(f.color_hex) : ''}${esc(f.type)}</td><td class="num">${f.used_g} g</td>
+          <td><select data-roll="${sl.id}/${pl.index}/${f.slot}" style="max-width:260px"><option value="">not in the inventory</option>${rolls.map(sp =>
+            `<option value="${sp.id}" ${sp.id === f.suggest_spool_id ? 'selected' : ''}>${esc(sp.detail)} ${esc(sp.color_name)}${sp.in_printer ? ' · ' + esc(sp.printer_slot || 'in printer') : ''}</option>`).join('')}</select></td>` : '<td colspan="3" class="muted">no filament</td>'}
+        ${fi ? '' : `<td rowspan="${fils.length}" class="nowrap"><input data-pct="${sl.id}/${pl.index}" type="number" min="1" max="100" value="100" style="width:64px" title="How far the print got"> % <button data-record="${sl.id}/${pl.index}">Record a print</button></td>`}</tr>`).join('');
+    }).join('')).join('')}</tbody></table>` : '<div class="empty">No sliced files uploaded yet.</div>'}
+    <p class="muted">In Bambu Studio, slice the plate, then use the arrow beside <b>Print plate</b> and choose <b>Export plate sliced file</b>. Keep the name the print is sent under: a print the printer reports under the same name is counted from the file, each time it is printed. <b>Record a print</b> counts one by hand, for a print the link did not see; the rolls offered first are the ones in the printer.</p></div>`;
   const label = m => new Date(m + '-15').toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
-  main.innerHTML = printPanel + (months.length ? months.map(m => `<div class="panel"><h2>${esc(label(m.month))} <span class="muted" style="font-weight:400">${m.grams} g used${m.cost_cents ? ' · ' + esc(money(m.cost_cents)) : ''}</span></h2>
+  main.innerHTML = printPanel + slicePanel + (months.length ? months.map(m => `<div class="panel"><h2>${esc(label(m.month))} <span class="muted" style="font-weight:400">${m.grams} g used${m.cost_cents ? ' · ' + esc(money(m.cost_cents)) : ''}</span></h2>
     <table><thead><tr><th>Filament</th><th class="num">Used</th><th class="num">Cost</th></tr></thead>
     <tbody>${m.filaments.map(f => `<tr><td>${sw(f)}${name(f)}</td><td class="num">${f.grams} g</td><td class="num">${f.cost_cents ? esc(money(f.cost_cents)) : '<span class="muted">–</span>'}</td></tr>`).join('')}</tbody></table></div>`).join('')
     + '<p class="muted">Usage is the drop in filament between one weighing of a roll and its next, counted in the month of the later one. Cost covers only rolls whose price is known.</p>'
     : '<div class="panel empty">No usage recorded yet. It builds up as rolls come back from the printer and are weighed again.</div>');
+  const said = d => toast(d.applied ? `Counted ${d.applied} waiting print${d.applied === 1 ? '' : 's'}` : 'Sliced file saved');
+  $('#sl-file').onchange = guard(async e => {
+    if (!e.target.files[0]) return;
+    said(await uploadSlice(e.target.files[0])); usage();
+  });
+  main.querySelectorAll('[data-print-file]').forEach(i => i.onchange = guard(async () => {
+    if (!i.files[0]) return;
+    said(await uploadSlice(i.files[0], i.dataset.printFile)); usage();
+  }));
+  main.querySelectorAll('[data-del-print]').forEach(b => b.onclick = guard(async () => {
+    if (!confirm('Remove this print? Its grams go back to rolls not weighed since.')) return;
+    await api('DELETE', 'prints/' + b.dataset.delPrint); usage();
+  }));
+  main.querySelectorAll('[data-del-slice]').forEach(b => b.onclick = guard(async () => {
+    await api('DELETE', 'slices/' + b.dataset.delSlice); usage();
+  }));
+  main.querySelectorAll('[data-record]').forEach(b => b.onclick = guard(async () => {
+    const [id, plate] = b.dataset.record.split('/');
+    const rolls = {};
+    main.querySelectorAll(`[data-roll^="${id}/${plate}/"]`).forEach(sel => { if (sel.value) rolls[sel.dataset.roll.split('/')[2]] = Number(sel.value); });
+    const percent = Math.round(Number(main.querySelector(`[data-pct="${id}/${plate}"]`).value)) || 100;
+    await api('POST', `slices/${id}/record`, { plate: Number(plate), percent, rolls });
+    toast('Print recorded'); usage();
+  }));
 }
 
 const pages = { inventory, find, model, purchases, reorder, usage, racks, station, settings };

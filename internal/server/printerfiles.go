@@ -84,6 +84,9 @@ type SliceFilament struct {
 	ColorHex string  `json:"color_hex"`
 	UsedG    float64 `json:"used_g"`
 	UsedM    float64 `json:"used_m"`
+	// The roll in the printer this most likely came from, when listing
+	// uploaded files.
+	SuggestSpoolID *int64 `json:"suggest_spool_id,omitempty"`
 }
 
 type SlicePlate struct {
@@ -165,13 +168,18 @@ func (s *Server) printerSlice(path string) ([]SlicePlate, error) {
 	if n > maxPrintFile {
 		return nil, errors.New("the print file is too large to read")
 	}
-	zr, err := zip.NewReader(tmp, n)
+	return sliceFromZip(tmp, n)
+}
+
+// sliceFromZip reads the plates of a sliced project held in a file.
+func sliceFromZip(f io.ReaderAt, n int64) ([]SlicePlate, error) {
+	zr, err := zip.NewReader(f, n)
 	if err != nil {
-		return nil, fmt.Errorf("the print file is not a sliced project: %w", err)
+		return nil, badRequest{errors.New("that is not a sliced project (.3mf) file")}
 	}
-	for _, f := range zr.File {
-		if strings.EqualFold(f.Name, "Metadata/slice_info.config") {
-			rc, err := f.Open()
+	for _, zf := range zr.File {
+		if strings.EqualFold(zf.Name, "Metadata/slice_info.config") {
+			rc, err := zf.Open()
 			if err != nil {
 				return nil, err
 			}
@@ -179,7 +187,7 @@ func (s *Server) printerSlice(path string) ([]SlicePlate, error) {
 			return readSliceInfo(rc)
 		}
 	}
-	return nil, errors.New("the print file has no slice information")
+	return nil, badRequest{errors.New("the file has no slice information: export it from the slicer as a sliced file (.gcode.3mf)")}
 }
 
 func writeResult(w http.ResponseWriter, v any, err error) {

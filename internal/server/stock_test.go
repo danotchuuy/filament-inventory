@@ -1,11 +1,14 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"github.com/danotchuuy/filament-inventory/internal/makerworld"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -580,16 +583,21 @@ func TestPrintEstimate(t *testing.T) {
 	if sp.EstUsedG != 100 || !sp.Estimated || sp.RemainingG == nil || *sp.RemainingG != 900 {
 		t.Errorf("roll after the print: est %d remaining %v", sp.EstUsedG, sp.RemainingG)
 	}
-	// The same end reported again, and a local print, count nothing more.
+	// The same end reported again counts nothing more. A local print is
+	// recorded with nothing counted.
 	srv.printer.report([]byte(`{"print":{"gcode_state":"FINISH"}}`))
 	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","job_id":"0","design_id":"","profile_id":"","subtask_name":"Local"}}`))
 	srv.printer.report([]byte(`{"print":{"gcode_state":"FINISH"}}`))
 	// A failed print counts in proportion.
 	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","job_id":"77","design_id":"3612021","profile_id":"1147749063","plate_idx":1,"mapping":[64768,65535,65280]}}`))
 	srv.printer.report([]byte(`{"print":{"gcode_state":"FAILED","mc_percent":40}}`))
-	l = wait(2)
-	if l[0].Percent != 40 || l[0].Grams != 42 || !strings.Contains(l[0].Note, "40%") {
+	l = wait(3)
+	if l[0].Percent != 40 || l[0].Grams != 42 || !strings.Contains(l[0].Note, "40%") || l[0].Source != "makerworld" {
 		t.Errorf("failed print: %+v", l[0])
+	}
+	// The local print is on record, waiting for its sliced file.
+	if l[1].Name != "Local" || !l[1].Pending || l[1].Grams != 0 {
+		t.Errorf("local print: %+v", l[1])
 	}
 	// Weighing the roll replaces the estimate.
 	if err := store.RecordWeight(sp.ID, 1100, false); err != nil {
@@ -616,5 +624,119 @@ func TestReadSliceInfo(t *testing.T) {
 	}
 	if f := plates[0].Filaments[1]; f.Slot != 3 || f.ColorHex != "000000" || f.UsedG != 5.07 || f.Type != "PLA" {
 		t.Errorf("filament: %+v", f)
+	}
+}
+
+// slicedFile builds a sliced project holding the given slice info.
+func slicedFile(t *testing.T, info string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	if info != "" {
+		f, _ := zw.Create("Metadata/slice_info.config")
+		f.Write([]byte(info))
+	}
+	zw.Close()
+	return buf.Bytes()
+}
+
+func TestSliceUpload(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := New(store, "", "test")
+	h := srv.Handler()
+	do := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, path, bytes.NewReader(body)))
+		return w
+	}
+	srv.printer.report([]byte(`{"print":{"ams":{"ams":[{"id":"32","tray":[
+		{"id":"0","tray_uuid":"B8E8733DAE4240C3835AF487EB277519","tray_type":"PLA","tray_sub_brands":"PLA Basic","tray_id_name":"A00-K0","tray_color":"000000FF","tray_weight":"1000"},
+		{"id":"1","state":160},
+		{"id":"2","tray_uuid":"2E5FF34AE62E445CB7DDF735E9EED414","tray_type":"PLA","tray_sub_brands":"PLA Basic","tray_id_name":"A00-W1","tray_color":"FFFFFFFF","tray_weight":"1000"}]}]}}}`))
+	if n, err := srv.addFromPrinter(""); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	store.Exec(`UPDATE spools SET cost_cents = 2000`)
+	wait := func(n int) []Print {
+		t.Helper()
+		for i := 0; i < 100; i++ {
+			if l, _ := store.Prints(); len(l) == n {
+				return l
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("want %d prints", n)
+		return nil
+	}
+	// A local print ends before its file is uploaded: on record, uncounted.
+	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","job_id":"0","plate_idx":1,"subtask_name":"Box Lid","mapping":[65280,65535,64768]}}`))
+	srv.printer.report([]byte(`{"print":{"gcode_state":"FINISH"}}`))
+	if l := wait(1); !l[0].Pending {
+		t.Fatalf("print: %+v", l[0])
+	}
+	// Not a sliced file, and a project that was never sliced.
+	if w := do("POST", "/api/slices?name=x.3mf", []byte("hello")); w.Code != http.StatusUnprocessableEntity {
+		t.Errorf("junk: %d %s", w.Code, w.Body)
+	}
+	if w := do("POST", "/api/slices?name=x.3mf", slicedFile(t, `<config><plate><metadata key="index" value="1"/></plate></config>`)); w.Code != http.StatusUnprocessableEntity {
+		t.Errorf("unsliced: %d %s", w.Code, w.Body)
+	}
+	file := slicedFile(t, `<config><plate><metadata key="index" value="1"/>
+		<filament id="1" type="PLA" color="#000000" used_m="10" used_g="30.4"/>
+		<filament id="3" type="PLA" color="#FEFEFE" used_m="3" used_g="9.6"/></plate></config>`)
+	w := do("POST", "/api/slices?name="+url.QueryEscape("Box Lid_plate_1.gcode.3mf"), file)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applied":1`) {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+	l := wait(1)
+	p := l[0]
+	if p.Pending || p.Source != "slice" || p.Grams != 40 || len(p.Uses) != 2 || p.CostCents == nil || *p.CostCents != 80 {
+		t.Fatalf("counted print: %+v", p)
+	}
+	if p.Uses[0].Slot != "AMS 1 / Slot 1" || p.Uses[0].Grams != 30 || p.Uses[1].Slot != "AMS 1 / Slot 3" || p.Uses[1].Grams != 10 {
+		t.Errorf("uses: %+v", p.Uses)
+	}
+	// Printed again: counted from the stored file as it ends.
+	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","job_id":"0","plate_idx":1,"subtask_name":"Box Lid","mapping":[65280,65535,64768]}}`))
+	srv.printer.report([]byte(`{"print":{"gcode_state":"FAILED","mc_percent":50}}`))
+	l = wait(2)
+	if l[0].Source != "slice" || l[0].Grams != 20 {
+		t.Errorf("reprint: %+v", l[0])
+	}
+	// The stored file lists with the rolls in the printer suggested.
+	var slices []Slice
+	json.Unmarshal(do("GET", "/api/slices", nil).Body.Bytes(), &slices)
+	if len(slices) != 1 || len(slices[0].Plates) != 1 {
+		t.Fatalf("slices: %+v", slices)
+	}
+	fils := slices[0].Plates[0].Filaments
+	if fils[0].SuggestSpoolID == nil || fils[1].SuggestSpoolID == nil || *fils[0].SuggestSpoolID == *fils[1].SuggestSpoolID {
+		t.Fatalf("suggestions: %+v", fils)
+	}
+	// Recorded by hand, with one roll named and one left out.
+	body := fmt.Sprintf(`{"plate":1,"rolls":{"1":%d}}`, *fils[0].SuggestSpoolID)
+	if w := do("POST", fmt.Sprintf("/api/slices/%d/record", slices[0].ID), []byte(body)); w.Code != http.StatusNoContent {
+		t.Fatalf("record: %d %s", w.Code, w.Body)
+	}
+	l = wait(3)
+	if l[0].Grams != 40 || l[0].Uses[0].SpoolID == nil || l[0].Uses[1].SpoolID != nil || l[0].CostCents != nil {
+		t.Errorf("by hand: %+v", l[0])
+	}
+	black, _ := store.Spool(*fils[0].SuggestSpoolID)
+	if black.EstUsedG != 30+15+30 {
+		t.Errorf("black roll estimate: %d", black.EstUsedG)
+	}
+	// Deleting a print gives its grams back.
+	if w := do("DELETE", fmt.Sprintf("/api/prints/%d", l[0].ID), nil); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	black, _ = store.Spool(black.ID)
+	if l := wait(2); black.EstUsedG != 45 || len(l) != 2 {
+		t.Errorf("after delete: est %d", black.EstUsedG)
 	}
 }

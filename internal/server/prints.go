@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -11,13 +14,15 @@ import (
 )
 
 // The printer does not say how much filament a print used, and on the H3C
-// its per-roll estimate never moves. For a print started from MakerWorld it
-// does name the model and profile, and MakerWorld lists the grams of each
-// filament per plate, so a finished print can be charged to the rolls that
-// fed it. The figure is the designer's slice, not this printer's: an
-// estimate, which the next weighing of the roll replaces.
+// its per-roll estimate never moves. It does say which slot fed each of the
+// project's filaments, so a finished print can be charged to the rolls that
+// fed it once the grams are known: from the print's sliced file, uploaded
+// by hand, or for a print started from MakerWorld from the grams MakerWorld
+// lists for that profile's plate (the designer's slice, not this
+// printer's). Either is an estimate, which the next weighing of the roll
+// replaces.
 
-// printJob is a MakerWorld print in progress, as last reported.
+// printJob is a print in progress, as last reported.
 type printJob struct {
 	JobID     string
 	Name      string
@@ -39,10 +44,10 @@ func numOf(v any) int64 {
 	return 0
 }
 
-// trackJob follows the job in the merged state. While a MakerWorld print
-// runs it keeps a copy of what identifies it, since a printer clears those
-// fields afterwards. When the print ends it returns that copy and how far
-// the print got, in percent. The caller holds p.mu.
+// trackJob follows the job in the merged state. While a print runs it keeps
+// a copy of what identifies it, since a printer clears those fields
+// afterwards. When the print ends it returns that copy and how far the
+// print got, in percent. The caller holds p.mu.
 func (p *printerLink) trackJob() (*printJob, int) {
 	pr, _ := p.state["print"].(map[string]any)
 	if pr == nil {
@@ -54,9 +59,22 @@ func (p *printerLink) trackJob() (*printJob, int) {
 		job := &printJob{JobID: idOf(pr["job_id"]), DesignID: numOf(pr["design_id"]), ProfileID: numOf(pr["profile_id"]),
 			Plate: int(numOf(pr["plate_idx"])), Slots: map[string]string{}}
 		job.Name, _ = pr["subtask_name"].(string)
-		if job.DesignID == 0 || job.ProfileID == 0 || job.JobID == "" || job.JobID == "0" {
-			p.job = nil
-			return nil, 0
+		if job.JobID == "" || job.JobID == "0" {
+			// A print sent over the local network has no job number.
+			job.JobID = ""
+			for _, k := range []string{"subtask_id", "task_id"} {
+				if id := idOf(pr[k]); id != "" && id != "0" {
+					job.JobID = "task-" + id
+					break
+				}
+			}
+			if job.JobID == "" {
+				if p.job != nil && p.job.Name == job.Name && strings.HasPrefix(p.job.JobID, "local-") {
+					job.JobID = p.job.JobID
+				} else {
+					job.JobID = fmt.Sprintf("local-%d", time.Now().UnixNano())
+				}
+			}
 		}
 		if m, ok := pr["mapping"].([]any); ok {
 			for _, v := range m {
@@ -125,22 +143,73 @@ type Print struct {
 	DesignID  int64      `json:"design_id"`
 	Percent   int        `json:"percent"`
 	Note      string     `json:"note"`
+	Source    string     `json:"source"`  // "slice", "makerworld", or "" while nothing is counted
+	Pending   bool       `json:"pending"` // waiting for a sliced file
 	Grams     int        `json:"grams"`
 	CostCents *int       `json:"cost_cents"` // nil unless every roll's price is known
 	Uses      []PrintUse `json:"uses"`
 }
 
-// recordPrint charges a print that has ended to the rolls that fed it.
-func (s *Server) recordPrint(job *printJob, percent int) error {
+// pendingUse is a use on its way to being saved, with the roll it falls
+// on: by inventory id when chosen by hand, else by the tray uid.
+type pendingUse struct {
+	PrintUse
+	uid     string
+	spoolID int64
+}
+
+// jobUses shares a plate's filaments out over the rolls a job's slot
+// mapping names.
+func jobUses(fils []SliceFilament, mapping []int, slots map[string]string, percent int) []pendingUse {
+	var uses []pendingUse
+	for _, f := range fils {
+		u := PrintUse{Filament: f.Type, ColorHex: f.ColorHex, Grams: int(math.Round(f.UsedG * float64(percent) / 100))}
+		key := ""
+		if f.Slot >= 1 && f.Slot <= len(mapping) {
+			key = slotKey(mapping[f.Slot-1], slots)
+		}
+		if key != "" {
+			unit, tray, _ := strings.Cut(key, "/")
+			u.Slot = slotName(unit, tray)
+		}
+		uses = append(uses, pendingUse{PrintUse: u, uid: slots[key]})
+	}
+	return uses
+}
+
+// slicePlate picks the plate a job printed out of a sliced file.
+func slicePlate(plates []SlicePlate, index int) *SlicePlate {
+	for i := range plates {
+		if plates[i].Index == index {
+			return &plates[i]
+		}
+	}
+	if len(plates) == 1 {
+		return &plates[0]
+	}
+	return nil
+}
+
+const needSlice = "Nothing counted yet: upload this print's sliced file to count its filament."
+
+// figures finds what a job used: from an uploaded sliced file of the same
+// name, else from MakerWorld when the print came from there.
+func (s *Server) figures(job *printJob, percent int) (uses []pendingUse, source, note string) {
+	if sl, err := s.store.SliceNamed(job.Name); err == nil && sl != nil {
+		if pl := slicePlate(sl.Plates, job.Plate); pl != nil {
+			return jobUses(pl.Filaments, job.Mapping, job.Slots, percent), "slice", ""
+		}
+		return nil, "", fmt.Sprintf("The uploaded sliced file has no plate %d. Upload that plate's sliced file to count its filament.", job.Plate)
+	}
+	if job.DesignID == 0 || job.ProfileID == 0 {
+		return nil, "", needSlice
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	design, err := s.mw.Design(ctx, job.DesignID)
 	if err != nil {
-		return err
+		return nil, "", "MakerWorld could not be read. " + needSlice
 	}
-	var uses []pendingUse
-	note := ""
-	found := false
 	for _, pf := range design.Profiles {
 		if pf.ProfileID != job.ProfileID {
 			continue
@@ -149,70 +218,73 @@ func (s *Server) recordPrint(job *printJob, percent int) error {
 			if pl.Index != job.Plate && len(pf.Plates) > 1 {
 				continue
 			}
-			found = true
+			var fils []SliceFilament
 			for _, f := range pl.Filaments {
-				u := PrintUse{Filament: f.Type, ColorHex: f.ColorHex, Grams: int(math.Round(f.UsedG * float64(percent) / 100))}
-				key := ""
-				if f.Slot >= 1 && f.Slot <= len(job.Mapping) {
-					key = slotKey(job.Mapping[f.Slot-1], job.Slots)
-				}
-				if key != "" {
-					unit, tray, _ := strings.Cut(key, "/")
-					u.Slot = slotName(unit, tray)
-				}
-				uses = append(uses, withUID(u, job.Slots[key]))
+				fils = append(fils, SliceFilament{Slot: f.Slot, Type: f.Type, ColorHex: f.ColorHex, UsedG: f.UsedG})
 			}
-			break
+			return jobUses(fils, job.Mapping, job.Slots, percent), "makerworld", ""
 		}
 	}
-	if !found {
-		note = "MakerWorld no longer lists the profile this was sliced from, so no filament was counted."
-	}
+	return nil, "", "MakerWorld no longer lists the profile this was sliced from. " + needSlice
+}
+
+// recordPrint charges a print that has ended to the rolls that fed it. A
+// print with no figures is recorded all the same, to be counted when its
+// sliced file is uploaded.
+func (s *Server) recordPrint(job *printJob, percent int) error {
+	uses, source, note := s.figures(job, percent)
 	if percent < 100 {
 		note = strings.TrimSpace(fmt.Sprintf("Stopped at %d%%; filament counted in proportion. %s", percent, note))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.store.savePrint(job, percent, note, uses)
+	_, err := s.store.savePrint(job, percent, source, note, uses)
+	return err
 }
 
-// withUID carries the tray uid alongside a use until it is saved.
-type pendingUse struct {
-	PrintUse
-	uid string
-}
-
-func withUID(u PrintUse, uid string) pendingUse { return pendingUse{u, uid} }
-
-func (s *Store) savePrint(job *printJob, percent int, note string, uses []pendingUse) error {
+// savePrint records a print once per job id; id is 0 when it was already
+// there.
+func (s *Store) savePrint(job *printJob, percent int, source, note string, uses []pendingUse) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT OR IGNORE INTO prints(job_id, at, name, design_id, percent, note) VALUES(?,?,?,?,?,?)`,
-		job.JobID, now(), job.Name, job.DesignID, percent, note)
+	mapping, _ := json.Marshal(job.Mapping)
+	slots, _ := json.Marshal(job.Slots)
+	res, err := tx.Exec(`INSERT OR IGNORE INTO prints(job_id, at, name, design_id, percent, note, source, plate, mapping, slots) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		job.JobID, now(), job.Name, job.DesignID, percent, note, source, job.Plate, string(mapping), string(slots))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return nil // already counted
+		return 0, nil // already counted
 	}
 	printID, _ := res.LastInsertId()
+	if err := addUses(tx, printID, uses); err != nil {
+		return 0, err
+	}
+	return printID, tx.Commit()
+}
+
+func addUses(tx *sql.Tx, printID int64, uses []pendingUse) error {
 	for _, u := range uses {
 		var spoolID, cost any
-		if !blankUID(u.uid) {
-			var id int64
-			var c, nom *int
-			err := tx.QueryRow(`SELECT id, cost_cents, nominal_g FROM spools WHERE UPPER(tray_uid) = UPPER(?)`, u.uid).Scan(&id, &c, &nom)
-			if err == nil {
-				spoolID = id
-				if c != nil && nom != nil && *nom > 0 {
-					cost = (*c*u.Grams + *nom/2) / *nom
-				}
-				if _, err := tx.Exec(`UPDATE spools SET est_used_g = est_used_g + ?, updated_at = ? WHERE id = ?`, u.Grams, now(), id); err != nil {
-					return err
-				}
+		var id int64
+		var c, nom *int
+		err := sql.ErrNoRows
+		if u.spoolID != 0 {
+			err = tx.QueryRow(`SELECT id, cost_cents, nominal_g FROM spools WHERE id = ?`, u.spoolID).Scan(&id, &c, &nom)
+		} else if !blankUID(u.uid) {
+			err = tx.QueryRow(`SELECT id, cost_cents, nominal_g FROM spools WHERE UPPER(tray_uid) = UPPER(?)`, u.uid).Scan(&id, &c, &nom)
+		}
+		if err == nil {
+			spoolID = id
+			if c != nil && nom != nil && *nom > 0 {
+				cost = (*c*u.Grams + *nom/2) / *nom
+			}
+			if _, err := tx.Exec(`UPDATE spools SET est_used_g = est_used_g + ?, updated_at = ? WHERE id = ?`, u.Grams, now(), id); err != nil {
+				return err
 			}
 		}
 		if _, err := tx.Exec(`INSERT INTO print_usage(print_id, spool_id, filament, color_hex, slot, grams, cost_cents) VALUES(?,?,?,?,?,?,?)`,
@@ -220,12 +292,77 @@ func (s *Store) savePrint(job *printJob, percent int, note string, uses []pendin
 			return err
 		}
 	}
+	return nil
+}
+
+// applySlice counts a recorded print that is still waiting for figures
+// from a sliced file.
+func (s *Store) applySlice(printID int64, sl *Slice) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var percent, plate, used int
+	var source, mapping, slots string
+	err = tx.QueryRow(`SELECT percent, plate, source, mapping, slots, (SELECT COUNT(*) FROM print_usage WHERE print_id = prints.id) FROM prints WHERE id = ?`,
+		printID).Scan(&percent, &plate, &source, &mapping, &slots, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return badRequest{errors.New("no such print")}
+	}
+	if err != nil {
+		return err
+	}
+	if source != "" || used > 0 {
+		return badRequest{errors.New("that print is already counted")}
+	}
+	pl := slicePlate(sl.Plates, plate)
+	if pl == nil {
+		return badRequest{fmt.Errorf("the sliced file has no plate %d, the one this print ran", plate)}
+	}
+	var m []int
+	sm := map[string]string{}
+	json.Unmarshal([]byte(mapping), &m)
+	json.Unmarshal([]byte(slots), &sm)
+	note := ""
+	if percent < 100 {
+		note = fmt.Sprintf("Stopped at %d%%; filament counted in proportion.", percent)
+	}
+	if err := addUses(tx, printID, jobUses(pl.Filaments, m, sm, percent)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE prints SET source = 'slice', note = ? WHERE id = ?`, note, printID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// deletePrint removes a print and gives its grams back to rolls that have
+// not been weighed since, whose estimate still holds them.
+func (s *Store) deletePrint(id int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE spools SET est_used_g = MAX(0, est_used_g -
+		(SELECT COALESCE(SUM(u.grams), 0) FROM print_usage u WHERE u.print_id = ?1 AND u.spool_id = spools.id))
+		WHERE id IN (SELECT spool_id FROM print_usage WHERE print_id = ?1)
+		AND (weighed_at IS NULL OR weighed_at < (SELECT at FROM prints WHERE id = ?1))`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM print_usage WHERE print_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM prints WHERE id = ?`, id); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 // Prints lists recorded prints, newest first.
 func (s *Store) Prints() ([]Print, error) {
-	rows, err := s.db.Query(`SELECT p.id, p.at, p.name, p.design_id, p.percent, p.note,
+	rows, err := s.db.Query(`SELECT p.id, p.at, p.name, p.design_id, p.percent, p.note, p.source,
 		u.spool_id, u.filament, u.color_hex, u.slot, u.grams, u.cost_cents,
 		COALESCE(TRIM(sp.detail || ' ' || sp.color_name), '')
 		FROM prints p LEFT JOIN print_usage u ON u.print_id = p.id LEFT JOIN spools sp ON sp.id = u.spool_id
@@ -240,13 +377,14 @@ func (s *Store) Prints() ([]Print, error) {
 		var u PrintUse
 		var filament, color, slot, roll *string
 		var grams *int
-		if err := rows.Scan(&p.ID, &p.At, &p.Name, &p.DesignID, &p.Percent, &p.Note,
+		if err := rows.Scan(&p.ID, &p.At, &p.Name, &p.DesignID, &p.Percent, &p.Note, &p.Source,
 			&u.SpoolID, &filament, &color, &slot, &grams, &u.CostCents, &roll); err != nil {
 			return nil, err
 		}
 		if len(out) == 0 || out[len(out)-1].ID != p.ID {
 			zero := 0
 			p.Uses, p.CostCents = []PrintUse{}, &zero
+			p.Pending = p.Source == "" && grams == nil
 			out = append(out, p)
 		}
 		if grams == nil {
@@ -274,4 +412,14 @@ func (s *Server) handlePrints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, l)
+}
+
+func (s *Server) handleDeletePrint(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.store.deletePrint(pathID(r)); err != nil {
+		failErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

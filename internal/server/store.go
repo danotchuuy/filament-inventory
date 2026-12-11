@@ -76,6 +76,13 @@ CREATE TABLE IF NOT EXISTS prints(
   percent INTEGER NOT NULL,
   note TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS slices(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  key TEXT NOT NULL,
+  at TEXT NOT NULL,
+  plates TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS print_usage(
   id INTEGER PRIMARY KEY,
   print_id INTEGER NOT NULL REFERENCES prints(id) ON DELETE CASCADE,
@@ -257,6 +264,10 @@ func Open(path string) (*Store, error) {
 		{"spools", "dried_at TEXT"},
 		{"spools", "opened_at TEXT"},
 		{"weighings", "net_g INTEGER"},
+		{"prints", "source TEXT NOT NULL DEFAULT ''"},
+		{"prints", "plate INTEGER NOT NULL DEFAULT 0"},
+		{"prints", "mapping TEXT NOT NULL DEFAULT ''"},
+		{"prints", "slots TEXT NOT NULL DEFAULT ''"},
 	} {
 		var n int
 		name, _, _ := strings.Cut(c[1], " ")
@@ -270,6 +281,14 @@ func Open(path string) (*Store, error) {
 		if _, err := db.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1]); err != nil {
 			db.Close()
 			return nil, err
+		}
+		if c[0] == "prints" && name == "source" {
+			// Prints counted before sliced files could be uploaded all
+			// came from MakerWorld.
+			if _, err := db.Exec(`UPDATE prints SET source = 'makerworld' WHERE id IN (SELECT print_id FROM print_usage)`); err != nil {
+				db.Close()
+				return nil, err
+			}
 		}
 		if c[0] == "order_items" && name == "gift" {
 			// Gifts read from invoices before the flag existed, and the
