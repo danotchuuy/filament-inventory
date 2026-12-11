@@ -766,15 +766,19 @@ async function printer() {
         <td class="num nowrap">${t.remain_g != null ? `${t.remain_g} g <span class="muted">${t.remain}%</span>` : t.remain != null ? t.remain + '%' : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
       ${n.zones.map(z => `<p class="muted">${esc(z.slots.length && z.slots.every(x => x.includes(' / Slot ')) ? 'Slots ' + z.slots.map(x => x.split(' / Slot ')[1]).join(', ') : z.slots.join(', '))}: ${[z.humidity_pct == null ? '' : Math.round(z.humidity_pct) + '% humidity', z.temp_c == null ? '' : Math.round(z.temp_c) + '°C', z.drying ? 'drying' : ''].filter(Boolean).join(', ')}</p>`).join('')}</div>`;
   };
-  // The picture is fetched and swapped in only once loaded, so a printer
-  // that offers none leaves the panel hidden.
+  // Pictures are fetched one after another and swapped in once loaded, so
+  // a printer that offers none leaves the panel hidden.
+  const run = printer.run = {};
   const shot = () => {
+    if (printer.run !== run || !$('#pr-img')) return;
     const i = new Image();
-    i.onload = () => { if ($('#pr-img')) { $('#pr-img').src = i.src; $('#pr-cam').style.display = ''; } };
+    i.onload = () => { if ($('#pr-img')) { $('#pr-img').src = i.src; $('#pr-cam').style.display = ''; } setTimeout(shot, 250); };
+    i.onerror = () => setTimeout(shot, 10000);
     i.src = '/api/printer/camera?t=' + Date.now();
   };
-  const refresh = async () => { draw(await api('GET', 'printer/now')); shot(); };
+  const refresh = async () => draw(await api('GET', 'printer/now'));
   await refresh();
+  shot();
   printer.t = setInterval(() => $('#pr-status') ? refresh().catch(() => { }) : clearInterval(printer.t), 3000);
 }
 

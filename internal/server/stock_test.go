@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -806,5 +807,20 @@ func TestPrinterCount(t *testing.T) {
 	}
 	if sp, _ := store.Spool(*l[0].Uses[0].SpoolID); sp.EstUsedG != 69 {
 		t.Errorf("roll estimate: %d", sp.EstUsedG)
+	}
+}
+
+func TestNextJPEG(t *testing.T) {
+	a := []byte{0xff, 0xd8, 1, 2, 0xd9, 3, 0xff, 0xd9}
+	b := []byte{0xff, 0xd8, 9, 0xff, 0xd9}
+	r := bufio.NewReader(bytes.NewReader(append(append([]byte{7, 7}, a...), b...)))
+	for _, want := range [][]byte{a, b} {
+		got, err := nextJPEG(r)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("got % x, %v; want % x", got, err, want)
+		}
+	}
+	if _, err := nextJPEG(r); err == nil {
+		t.Error("want the end")
 	}
 }

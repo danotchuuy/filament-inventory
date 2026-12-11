@@ -35,7 +35,7 @@ type Server struct {
 	last *ScanResult
 
 	printer *printerLink
-	camera  cameraCache
+	camera  cameraFeed
 	mode    stationMode // chosen on the kiosk
 }
 

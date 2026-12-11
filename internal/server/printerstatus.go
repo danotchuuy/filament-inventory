@@ -1,14 +1,14 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
-	"crypto/tls"
-	"encoding/binary"
+	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
+	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -168,64 +168,165 @@ func (s *Server) handlePrinterNow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, n)
 }
 
-// Some Bambu Lab printers hand out their chamber camera as a run of JPEG
-// pictures on port 6000, inside TLS, after an 80-byte sign-in with the same
-// user and access code as the status feed. Others offer only an RTSP
-// stream, which a browser cannot show without converting it.
+// With "LAN Only Liveview" switched on, the printer serves its chamber
+// camera as an RTSP stream inside TLS and names the address in its report.
+// A browser cannot play that, so while someone is watching, one ffmpeg
+// process turns the stream into JPEG pictures and the page fetches the
+// latest. The process stops when nobody has asked for a while.
 
-type cameraCache struct {
-	mu    sync.Mutex
-	at    time.Time
-	frame []byte
+const (
+	cameraIdle  = 30 * time.Second
+	cameraStale = 10 * time.Second
+)
+
+type cameraFeed struct {
+	mu      sync.Mutex
+	cancel  context.CancelFunc // set while ffmpeg runs
+	frame   []byte
+	at      time.Time
+	asked   time.Time
+	problem string // why the last run ended
+	ffmpeg  string // the program to run; "ffmpeg" when empty
+}
+
+// nextJPEG reads one picture from a run of them.
+func nextJPEG(r *bufio.Reader) ([]byte, error) {
+	// Skip to the start marker.
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if b != 0xff {
+			continue
+		}
+		if n, err := r.Peek(1); err != nil {
+			return nil, err
+		} else if n[0] == 0xd8 {
+			r.ReadByte()
+			break
+		}
+	}
+	frame := []byte{0xff, 0xd8}
+	for {
+		chunk, err := r.ReadSlice(0xd9)
+		frame = append(frame, chunk...)
+		if err != nil && err != bufio.ErrBufferFull {
+			return nil, err
+		}
+		if len(frame) > 16<<20 {
+			return nil, errors.New("picture too large")
+		}
+		// The end marker; inside the picture data an ff is never followed by d9.
+		if err == nil && len(frame) >= 4 && frame[len(frame)-2] == 0xff {
+			return frame, nil
+		}
+	}
+}
+
+// run converts the stream until it ends, is cancelled or goes unwatched.
+func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamURL string) {
+	prog := c.ffmpeg
+	if prog == "" {
+		prog = "ffmpeg"
+	}
+	cmd := exec.CommandContext(ctx, prog, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", streamURL,
+		"-an", "-vf", "fps=4,scale=1280:-2", "-q:v", "6", "-f", "mjpeg", "pipe:1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err == nil {
+		go func() { // stop when nobody is watching
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					c.mu.Lock()
+					idle := time.Since(c.asked) > cameraIdle
+					c.mu.Unlock()
+					if idle {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+		r := bufio.NewReaderSize(out, 1<<20)
+		for {
+			frame, ferr := nextJPEG(r)
+			if ferr != nil {
+				break
+			}
+			c.mu.Lock()
+			c.frame, c.at = frame, time.Now()
+			c.mu.Unlock()
+		}
+		err = cmd.Wait()
+	}
+	cancel()
+	c.mu.Lock()
+	c.cancel = nil
+	c.problem = ""
+	if errors.Is(err, exec.ErrNotFound) {
+		c.problem = "ffmpeg is not installed on the server"
+	} else if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		if len(msg) > 300 {
+			msg = msg[len(msg)-300:]
+		}
+		c.problem = msg
+	} else if err != nil && ctx.Err() == nil {
+		c.problem = err.Error()
+	}
+	c.mu.Unlock()
 }
 
 func (s *Server) cameraFrame() ([]byte, error) {
-	s.camera.mu.Lock()
-	defer s.camera.mu.Unlock()
-	if time.Since(s.camera.at) < time.Second && s.camera.frame != nil {
-		return s.camera.frame, nil
-	}
 	st, err := s.store.Settings()
 	if err != nil {
 		return nil, err
 	}
-	if st.PrinterHost == "" || st.PrinterCode == "" {
-		return nil, badRequest{errors.New("the printer link is not set up")}
+	s.printer.mu.Lock()
+	stream, _ := dig(s.printer.state, "print", "ipcam", "rtsp_url").(string)
+	s.printer.mu.Unlock()
+	u, err := url.Parse(stream)
+	if st.PrinterCode == "" || err != nil || !strings.HasPrefix(u.Scheme, "rtsp") {
+		return nil, badRequest{errors.New("the printer offers no video stream: switch on LAN Only Liveview in its settings")}
 	}
-	host, _, _ := strings.Cut(st.PrinterHost, ":")
-	d := &net.Dialer{Timeout: 5 * time.Second}
-	// The printer signs its own certificate.
-	conn, err := tls.DialWithDialer(d, "tcp", host+":6000", &tls.Config{InsecureSkipVerify: true})
-	if err != nil {
-		return nil, fmt.Errorf("printer camera: %w", err)
+	u.User = url.UserPassword("bblp", st.PrinterCode)
+	c := &s.camera
+	c.mu.Lock()
+	c.asked = time.Now()
+	if c.cancel == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		c.cancel, c.problem = cancel, ""
+		go c.run(ctx, cancel, u.String())
 	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(8 * time.Second))
-	auth := make([]byte, 80)
-	binary.LittleEndian.PutUint32(auth[0:], 0x40)
-	binary.LittleEndian.PutUint32(auth[4:], 0x3000)
-	copy(auth[16:48], "bblp")
-	copy(auth[48:80], st.PrinterCode)
-	if _, err := conn.Write(auth); err != nil {
-		return nil, fmt.Errorf("printer camera: %w", err)
+	c.mu.Unlock()
+	// The first picture takes a moment after the stream opens.
+	for deadline := time.Now().Add(12 * time.Second); ; {
+		c.mu.Lock()
+		frame, fresh, running, problem := c.frame, time.Since(c.at) < cameraStale, c.cancel != nil, c.problem
+		c.mu.Unlock()
+		switch {
+		case fresh && frame != nil:
+			return frame, nil
+		case !running:
+			if problem == "" {
+				problem = "the stream ended"
+			}
+			// Never hand the access code back in an error.
+			return nil, fmt.Errorf("printer camera: %s", strings.ReplaceAll(problem, st.PrinterCode, "…"))
+		case time.Now().After(deadline):
+			return nil, errors.New("printer camera: no picture yet")
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
-	head := make([]byte, 16)
-	if _, err := io.ReadFull(conn, head); err != nil {
-		return nil, fmt.Errorf("printer camera: no picture after signing in (%w); this model may not offer its camera this way", err)
-	}
-	size := binary.LittleEndian.Uint32(head)
-	if size < 4 || size > 8<<20 {
-		return nil, fmt.Errorf("printer camera: unexpected reply % x", head)
-	}
-	frame := make([]byte, size)
-	if _, err := io.ReadFull(conn, frame); err != nil {
-		return nil, fmt.Errorf("printer camera: %w", err)
-	}
-	if !bytes.HasPrefix(frame, []byte{0xff, 0xd8}) {
-		return nil, fmt.Errorf("printer camera: reply is not a picture (% x)", frame[:min(len(frame), 16)])
-	}
-	s.camera.frame, s.camera.at = frame, time.Now()
-	return frame, nil
 }
 
 // handlePrinterCamera serves the camera's latest picture.
