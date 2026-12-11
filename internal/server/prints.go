@@ -8,19 +8,21 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // The printer does not say how much filament a print used, and on the H3C
-// its per-roll estimate never moves. It does say which slot fed each of the
-// project's filaments, so a finished print can be charged to the rolls that
-// fed it once the grams are known: from the print's sliced file, uploaded
-// by hand, or for a print started from MakerWorld from the grams MakerWorld
-// lists for that profile's plate (the designer's slice, not this
-// printer's). Either is an estimate, which the next weighing of the roll
-// replaces.
+// the trays of its filament unit always read full. It does keep a running
+// count of the grams left per slot beside them (see virRemain), so how far
+// that fell between a print's start and end is what the print used. Failing
+// that, the printer says which slot fed each of the project's filaments, and
+// the grams come from the print's sliced file, uploaded by hand, or for a
+// print started from MakerWorld from the grams MakerWorld lists for that
+// profile's plate (the designer's slice, not this printer's). All are
+// estimates, which the next weighing of the roll replaces.
 
 // printJob is a print in progress, as last reported.
 type printJob struct {
@@ -31,6 +33,8 @@ type printJob struct {
 	Plate     int
 	Mapping   []int             // project filament number - 1 -> slot code
 	Slots     map[string]string // slot key -> tray uid, when it started
+	StartG    map[string]int    // slot key -> grams the printer counted as left, when it started
+	Used      []pendingUse      // what the printer's own count fell by, once it has ended
 }
 
 func numOf(v any) int64 {
@@ -89,6 +93,13 @@ func (p *printerLink) trackJob() (*printJob, int) {
 		if p.job != nil && p.job.JobID == job.JobID && len(p.job.Slots) > 0 {
 			job.Slots = p.job.Slots
 		}
+		job.StartG = map[string]int{}
+		for k, v := range p.virRemain() {
+			job.StartG[k] = v[0]
+		}
+		if p.job != nil && p.job.JobID == job.JobID && len(p.job.StartG) > 0 {
+			job.StartG = p.job.StartG
+		}
 		p.job = job
 	case "FINISH", "FAILED":
 		if p.job == nil {
@@ -96,6 +107,27 @@ func (p *printerLink) trackJob() (*printJob, int) {
 		}
 		done := p.job
 		p.job = nil
+		end := p.virRemain()
+		keys := make([]string, 0, len(done.StartG))
+		for k := range done.StartG {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			e, ok := end[k]
+			if !ok || done.StartG[k]-e[0] <= 0 {
+				continue
+			}
+			unit, tray, _ := strings.Cut(k, "/")
+			u := PrintUse{Slot: slotName(unit, tray), Grams: done.StartG[k] - e[0]}
+			if d := p.detail[strings.ToUpper(done.Slots[k])]; d != nil {
+				u.Filament, _ = d["tray_type"].(string)
+				if c, _ := d["tray_color"].(string); len(c) >= 6 {
+					u.ColorHex = strings.ToLower(c[:6])
+				}
+			}
+			done.Used = append(done.Used, pendingUse{PrintUse: u, uid: done.Slots[k]})
+		}
 		percent := 100
 		if state == "FAILED" {
 			percent = int(min(max(numOf(pr["mc_percent"]), 0), 100))
@@ -192,9 +224,13 @@ func slicePlate(plates []SlicePlate, index int) *SlicePlate {
 
 const needSlice = "Nothing counted yet: upload this print's sliced file to count its filament."
 
-// figures finds what a job used: from an uploaded sliced file of the same
-// name, else from MakerWorld when the print came from there.
+// figures finds what a job used: by how far the printer's own count of each
+// slot fell, on a printer that keeps one; else from an uploaded sliced file
+// of the same name; else from MakerWorld when the print came from there.
 func (s *Server) figures(job *printJob, percent int) (uses []pendingUse, source, note string) {
+	if len(job.Used) > 0 {
+		return job.Used, "printer", ""
+	}
 	if sl, err := s.store.SliceNamed(job.Name); err == nil && sl != nil {
 		if pl := slicePlate(sl.Plates, job.Plate); pl != nil {
 			return jobUses(pl.Filaments, job.Mapping, job.Slots, percent), "slice", ""
@@ -233,7 +269,9 @@ func (s *Server) figures(job *printJob, percent int) (uses []pendingUse, source,
 // sliced file is uploaded.
 func (s *Server) recordPrint(job *printJob, percent int) error {
 	uses, source, note := s.figures(job, percent)
-	if percent < 100 {
+	if percent < 100 && source == "printer" {
+		note = fmt.Sprintf("Stopped at %d%%.", percent)
+	} else if percent < 100 {
 		note = strings.TrimSpace(fmt.Sprintf("Stopped at %d%%; filament counted in proportion. %s", percent, note))
 	}
 	s.mu.Lock()

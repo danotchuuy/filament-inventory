@@ -32,7 +32,8 @@ type PrinterTray struct {
 	// What the printer says is loaded, for a roll the inventory does not have.
 	Filament string `json:"filament,omitempty"`
 	ColorHex string `json:"color_hex,omitempty"`
-	Remain   *int   `json:"remain,omitempty"` // percent, the printer's estimate
+	Remain   *int   `json:"remain,omitempty"`   // percent, the printer's estimate
+	RemainG  *int   `json:"remain_g,omitempty"` // grams, likewise, on printers that count them
 }
 
 type PrinterStatus struct {
@@ -283,8 +284,51 @@ func (p *printerLink) refresh() error {
 		}
 	}
 	p.status.Trays = trays
+	p.countTrays()
 	p.mu.Unlock()
 	return nil
+}
+
+// countTrays brings the listed trays' remaining amounts up to the printer's
+// latest count. The caller holds p.mu.
+func (p *printerLink) countTrays() {
+	left := map[string][2]int{}
+	for key, v := range p.virRemain() {
+		unit, tray, _ := strings.Cut(key, "/")
+		left[slotName(unit, tray)] = v
+	}
+	trays := append([]PrinterTray{}, p.status.Trays...)
+	for i := range trays {
+		if v, ok := left[trays[i].Slot]; ok {
+			g, pct := v[0], v[1]
+			trays[i].RemainG, trays[i].Remain = &g, &pct
+		}
+	}
+	p.status.Trays = trays
+}
+
+// virRemain reads what the printer counts as left in each slot, as grams
+// and percent by slot key. The H3C keeps this running count in a list
+// beside its filament unit ("vir_slot", numbered like a job's slot codes)
+// while the unit's own trays always read full. The caller holds p.mu.
+func (p *printerLink) virRemain() map[string][2]int {
+	out := map[string][2]int{}
+	vir, _ := dig(p.state, "print", "vir_slot").([]any)
+	for _, v := range vir {
+		m, _ := v.(map[string]any)
+		if m == nil || m["remain_g"] == nil {
+			continue
+		}
+		id, err := strconv.Atoi(idOf(m["id"]))
+		g := int(numOf(m["remain_g"]))
+		if err != nil || g < 0 {
+			continue
+		}
+		if key := slotKey(id<<8, p.slots); key != "" {
+			out[key] = [2]int{g, int(numOf(m["remain"]))}
+		}
+	}
+	return out
 }
 
 // trayDetails collects, per roll id, the fields a report gives for a
@@ -518,6 +562,7 @@ func (s *Server) applyTrays(loaded map[string]string) ([]PrinterTray, error) {
 
 func (s *Server) handlePrinter(w http.ResponseWriter, r *http.Request) {
 	s.printer.mu.Lock()
+	s.printer.countTrays()
 	st := s.printer.status
 	s.printer.mu.Unlock()
 	writeJSON(w, http.StatusOK, st)

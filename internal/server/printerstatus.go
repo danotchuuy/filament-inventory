@@ -75,6 +75,7 @@ var speedNames = map[int64]string{1: "Silent", 2: "Standard", 3: "Sport", 4: "Lu
 
 // now reads the merged report. The caller holds p.mu.
 func (p *printerLink) now() PrinterNow {
+	p.countTrays()
 	n := PrinterNow{PrinterStatus: p.status, Errors: []string{}, Zones: []PrinterZone{}}
 	pr, _ := p.state["print"].(map[string]any)
 	if pr == nil {

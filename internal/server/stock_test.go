@@ -767,3 +767,44 @@ func TestPrinterNow(t *testing.T) {
 		t.Errorf("zones %+v storage %q", n.Zones, n.Storage)
 	}
 }
+
+// The H3C counts the grams left per slot in vir_slot, numbered down from
+// 255; a print is charged by how far those fell.
+func TestPrinterCount(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := New(store, "", "test")
+	vir := func(black, blue int) string {
+		return fmt.Sprintf(`"vir_slot":[{"id":"251","remain":%d,"remain_g":%d},{"id":"254","remain":-1,"remain_g":-1},{"id":"255","remain":%d,"remain_g":%d}]`, blue/10, blue, black/10, black)
+	}
+	srv.printer.report([]byte(`{"print":{` + vir(965, 1000) + `,"ams":{"ams":[{"id":"32","tray":[
+		{"id":"0","tray_uuid":"B8E8733DAE4240C3835AF487EB277519","tray_type":"PLA","tray_sub_brands":"PLA Basic","tray_id_name":"A00-K0","tray_color":"000000FF","tray_weight":"1000","remain":100},
+		{"id":"4","tray_uuid":"2E5FF34AE62E445CB7DDF735E9EED414","tray_type":"PETG","tray_sub_brands":"PETG HF","tray_id_name":"G00-B00","tray_color":"001489FF","tray_weight":"1000","remain":100}]}]}}}`))
+	if n, err := srv.addFromPrinter("2E5FF34AE62E445CB7DDF735E9EED414"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	srv.printer.refresh()
+	srv.printer.mu.Lock()
+	trays := srv.printer.status.Trays
+	srv.printer.mu.Unlock()
+	if len(trays) != 2 || trays[0].RemainG == nil || *trays[0].RemainG != 965 || *trays[0].Remain != 96 || *trays[1].RemainG != 1000 {
+		t.Fatalf("trays: %+v", trays)
+	}
+	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","job_id":"9","subtask_name":"box","mapping":[64256]}}`))
+	srv.printer.report([]byte(`{"print":{` + vir(965, 960) + `}}`))
+	srv.printer.report([]byte(`{"print":{"gcode_state":"FINISH",` + vir(965, 931) + `}}`))
+	var l []Print
+	for i := 0; i < 100 && len(l) == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+		l, _ = store.Prints()
+	}
+	if len(l) != 1 || l[0].Source != "printer" || l[0].Grams != 69 || len(l[0].Uses) != 1 || l[0].Uses[0].Slot != "AMS 1 / Slot 5" || l[0].Uses[0].SpoolID == nil {
+		t.Fatalf("prints: %+v", l)
+	}
+	if sp, _ := store.Spool(*l[0].Uses[0].SpoolID); sp.EstUsedG != 69 {
+		t.Errorf("roll estimate: %d", sp.EstUsedG)
+	}
+}

@@ -604,7 +604,7 @@ async function settings() {
     <p>${!pr.configured ? '<span class="muted">Not set up.</span>' : pr.connected ? `Connected.${pr.last_report ? ' Last report ' + esc(when(pr.last_report)) + '.' : pr.messages ? ` ${pr.messages} messages received, none listing filament slots.` : ' Nothing received yet: if this stays, check the serial number.'}` : `<b>Not connected.</b> ${esc(pr.error || 'Trying…')}`}
       ${pr.messages ? ' <a href="/api/printer/raw" target="_blank" rel="noopener">Raw report</a>' : ''}</p>
     ${pr.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th></th></tr></thead><tbody>${pr.trays.map(t => `<tr><td class="nowrap">${esc(t.slot)}</td>
-      <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')}${t.remain == null ? '' : `, ${t.remain}% left`} <span class="muted">not in the inventory</span>`}</td>
+      <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')}${t.remain_g != null ? `, ${t.remain_g} g left` : t.remain == null ? '' : `, ${t.remain}% left`} <span class="muted">not in the inventory</span>`}</td>
       <td>${t.spool_id ? '' : `<button class="p-add" data-uid="${esc(t.tray_uid)}">Add to inventory</button>`}</td></tr>`).join('')}</tbody></table>
       ${pr.trays.filter(t => !t.spool_id).length > 1 ? '<p><button id="p-add-all">Add all to inventory</button></p>' : ''}
       ${pr.trays.some(t => !t.spool_id) ? '<p class="muted">A roll added from the printer is marked as in the printer and has no weight until it is next weighed at the station.</p>' : ''}` : ''}</div>
@@ -678,7 +678,7 @@ async function uploadSlice(file, printId) {
 async function usage() {
   const [months, prints, slices, spools] = await Promise.all([api('GET', 'usage'), api('GET', 'prints'), api('GET', 'slices'), api('GET', 'spools')]);
   const rolls = spools.filter(sp => !sp.archived).sort((x, y) => (y.in_printer - x.in_printer) || (x.detail + x.color_name).localeCompare(y.detail + y.color_name));
-  const source = p => p.source === 'slice' ? 'from its sliced file' : p.source === 'makerworld' ? 'estimated from MakerWorld' : '';
+  const source = p => p.source === 'printer' ? 'counted by the printer' : p.source === 'slice' ? 'from its sliced file' : p.source === 'makerworld' ? 'estimated from MakerWorld' : '';
   const printPanel = `<div class="panel"><h2>Prints</h2>
     ${prints.length ? `<table><thead><tr><th>Print</th><th>Filament</th><th class="num">Used</th><th class="num">Cost</th><th></th></tr></thead><tbody>${prints.map(p => {
       const rows = p.uses.length ? p.uses : [null];
@@ -690,7 +690,7 @@ async function usage() {
         : `<td colspan="3">${p.pending ? `<label class="muted">Sliced file <input data-print-file="${p.id}" type="file" accept=".3mf"></label>` : '<span class="muted">nothing counted</span>'}</td>`}
         ${i ? '' : `<td rowspan="${rows.length}"><button data-del-print="${p.id}" title="Remove this print and give its grams back to the rolls">Remove</button></td>`}</tr>`).join('');
     }).join('')}</tbody></table>` : '<div class="empty">No prints recorded yet.</div>'}
-    <p class="muted">The printer link records each print as it ends and charges it to the rolls that fed it: from the print's sliced file when one of the same name has been uploaded below, else from MakerWorld's figures when the print was started from there. The grams come off each roll until it is next weighed.</p></div>`;
+    <p class="muted">The printer link records each print as it ends and charges it to the rolls that fed it: by the printer's own count of the grams left in each slot where it keeps one, else from the print's sliced file when one of the same name has been uploaded below, else from MakerWorld's figures when the print was started from there. The grams come off each roll until it is next weighed.</p></div>`;
   const slicePanel = `<div class="panel"><h2>Sliced files</h2>
     <div class="row" style="margin-bottom:12px"><label>Upload a sliced file (.gcode.3mf) <input id="sl-file" type="file" accept=".3mf"></label></div>
     ${slices.length ? `<table><thead><tr><th>File</th><th>Plate</th><th>Filament</th><th class="num">Grams</th><th>Roll</th><th></th></tr></thead><tbody>${slices.map(sl => sl.plates.map((pl, pi) => {
@@ -761,8 +761,9 @@ async function printer() {
         ${n.storage ? `<dt>Storage</dt><dd>${esc(n.storage)}</dd>` : ''}
         <dt>Last report</dt><dd>${esc(when(n.last_message || n.last_report)) || '–'}</dd></dl></div>
       <div class="panel"><h2>Filament</h2>
-      ${n.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th></tr></thead><tbody>${n.trays.map(t => `<tr><td class="nowrap">${t.slot === n.active_slot ? '<b>' + esc(t.slot) + '</b> <span class="muted">feeding</span>' : esc(t.slot)}</td>
-        <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')} <span class="muted">not in the inventory</span>`}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
+      ${n.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th class="num" title="The printer's own count, which assumes each roll started full">Left, by the printer</th></tr></thead><tbody>${n.trays.map(t => `<tr><td class="nowrap">${t.slot === n.active_slot ? '<b>' + esc(t.slot) + '</b> <span class="muted">feeding</span>' : esc(t.slot)}</td>
+        <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')} <span class="muted">not in the inventory</span>`}</td>
+        <td class="num nowrap">${t.remain_g != null ? `${t.remain_g} g <span class="muted">${t.remain}%</span>` : t.remain != null ? t.remain + '%' : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
       ${n.zones.map(z => `<p class="muted">${esc(z.slots.length && z.slots.every(x => x.includes(' / Slot ')) ? 'Slots ' + z.slots.map(x => x.split(' / Slot ')[1]).join(', ') : z.slots.join(', '))}: ${[z.humidity_pct == null ? '' : Math.round(z.humidity_pct) + '% humidity', z.temp_c == null ? '' : Math.round(z.temp_c) + '°C', z.drying ? 'drying' : ''].filter(Boolean).join(', ')}</p>`).join('')}</div>`;
   };
   // The picture is fetched and swapped in only once loaded, so a printer
