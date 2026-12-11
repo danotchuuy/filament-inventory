@@ -132,6 +132,9 @@ func slotName(unit, tray string) string {
 		return strings.TrimSpace("AMS " + unit + " / Slot " + tray)
 	case u >= 128:
 		return fmt.Sprintf("AMS HT %d", u-127)
+	case u >= 32:
+		// The H3C numbers its built-in nine-slot unit from 32.
+		return fmt.Sprintf("AMS %d / Slot %d", u-31, t+1)
 	}
 	return fmt.Sprintf("AMS %d / Slot %d", u+1, t+1)
 }
@@ -167,8 +170,8 @@ func readTrays(v any, into map[string]string) {
 				key := unit + "/" + idOf(t["id"])
 				if uid, ok := t["tray_uuid"].(string); ok {
 					into[key] = strings.ToUpper(uid)
-				} else if len(t) <= 1 {
-					into[key] = "" // an empty slot reports only its number
+				} else if emptyTray(t) {
+					into[key] = ""
 				}
 			}
 		}
@@ -183,6 +186,18 @@ func readTrays(v any, into map[string]string) {
 			}
 		}
 	}
+}
+
+// emptyTray reports whether a tray entry without a roll id describes an
+// empty slot: it carries its number and status, and nothing about filament.
+// A partial update for a loaded slot would name some filament field.
+func emptyTray(t map[string]any) bool {
+	for _, k := range []string{"tray_type", "tray_info_idx", "tray_color", "tag_uid", "remain"} {
+		if _, ok := t[k]; ok {
+			return false
+		}
+	}
+	return true
 }
 
 func blankUID(uid string) bool { return strings.Trim(uid, "0") == "" }

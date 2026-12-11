@@ -428,3 +428,21 @@ func TestMergeInto(t *testing.T) {
 		t.Errorf("merged: %v", dst)
 	}
 }
+
+// The H3C's report: one unit numbered 32 with nine trays, empty ones
+// carrying a state as well as their number.
+func TestH3CTrays(t *testing.T) {
+	var v any
+	json.Unmarshal([]byte(`{"print":{"ams":{"ams":[{"id":"32","tray":[
+		{"id":"0","state":443,"print_status":0,"tray_type":"PLA","tray_uuid":"b8e8733dae4240c3835af487eb277519"},
+		{"id":"1","print_status":0,"state":160},{"id":"8","print_status":0,"state":160}]}]},
+		"vir_slot":[{"id":"255","tray_type":"PLA","tray_uuid":"00000000000000000000000000000000"}]}}`), &v)
+	into := map[string]string{}
+	readTrays(v, into)
+	if len(into) != 3 || into["32/0"] != "B8E8733DAE4240C3835AF487EB277519" || into["32/1"] != "" || into["32/8"] != "" {
+		t.Errorf("trays: %v", into)
+	}
+	if got := slotName("32", "8"); got != "AMS 1 / Slot 9" {
+		t.Errorf("slot name: %q", got)
+	}
+}
