@@ -4,6 +4,7 @@ go 1.26.8
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2
+	github.com/jlaffaye/ftp v0.2.4
 	modernc.org/sqlite v1.64.0
 )
 

@@ -602,3 +602,19 @@ func TestPrintEstimate(t *testing.T) {
 		t.Errorf("slot keys: %q %q", slotKey(0x0102, nil), slotKey(0xf900, map[string]string{"32/0": ""}))
 	}
 }
+
+func TestReadSliceInfo(t *testing.T) {
+	plates, err := readSliceInfo(strings.NewReader(`<?xml version="1.0" encoding="UTF-8"?>
+<config><header><header_item key="X-BBL-Client-Type" value="slicer"/></header>
+<plate><metadata key="index" value="1"/><metadata key="weight" value="105.20"/>
+<object identify_id="1" name="bin" skipped="false"/>
+<filament id="1" tray_info_idx="GFA00" type="PLA" color="#FFFFFF" used_m="32.93" used_g="100.13" />
+<filament id="3" tray_info_idx="GFA00" type="PLA" color="#000000FF" used_m="1.53" used_g="5.07" />
+</plate></config>`))
+	if err != nil || len(plates) != 1 || plates[0].Index != 1 || plates[0].WeightG != 105.2 || len(plates[0].Filaments) != 2 {
+		t.Fatalf("%v %+v", err, plates)
+	}
+	if f := plates[0].Filaments[1]; f.Slot != 3 || f.ColorHex != "000000" || f.UsedG != 5.07 || f.Type != "PLA" {
+		t.Errorf("filament: %+v", f)
+	}
+}
