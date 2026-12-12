@@ -824,3 +824,42 @@ func TestNextJPEG(t *testing.T) {
 		t.Error("want the end")
 	}
 }
+
+// A roll fed through the unit is counted on its tray; a vir_slot entry
+// counts only while a nozzle names it as its feed.
+func TestSlotCounts(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := New(store, "", "test")
+	report := func(green int) {
+		srv.printer.report([]byte(fmt.Sprintf(`{"print":{"vir_slot":[{"id":"251","remain":78,"remain_g":782},{"id":"255","remain":96,"remain_g":965}],
+			"device":{"nozzle":{"info":[{"id":16,"snow":65280},{"id":0,"snow":8195},{"id":20,"snow":8196},{"id":21,"snow":64255}]}},
+			"ams":{"ams":[{"id":"32","tray":[
+			{"id":"0","tray_uuid":"B8E8733DAE4240C3835AF487EB277519","tray_type":"PLA","tray_color":"000000FF","tray_weight":"1000","remain":100,"remain_g":1000},
+			{"id":"3","tray_uuid":"EB8C6C14D2524311BC7EDD218A6271F9","tray_type":"PETG","tray_color":"BCE194FF","tray_weight":"1000","remain":%d,"remain_g":%d},
+			{"id":"4","tray_uuid":"4418C234985F41C6ADCB531B07A23DBF","tray_type":"PLA","tray_color":"0086D6FF","tray_weight":"1000","remain":100,"remain_g":1000}]}]}}}`, green/10, green)))
+	}
+	report(999)
+	srv.printer.mu.Lock()
+	got := srv.printer.virRemain()
+	srv.printer.mu.Unlock()
+	// Slot 1 is fed past the unit, slot 4 through it, and slot 5's old
+	// vir_slot figure belongs to a roll that has gone.
+	if got["32/0"][0] != 965 || got["32/3"][0] != 999 || got["32/4"][0] != 1000 {
+		t.Fatalf("counts: %v", got)
+	}
+	srv.printer.report([]byte(`{"print":{"gcode_state":"RUNNING","job_id":"12","subtask_name":"test","mapping":[8195]}}`))
+	report(981)
+	srv.printer.report([]byte(`{"print":{"gcode_state":"FINISH"}}`))
+	var l []Print
+	for i := 0; i < 100 && len(l) == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+		l, _ = store.Prints()
+	}
+	if len(l) != 1 || l[0].Source != "printer" || l[0].Grams != 18 || l[0].Uses[0].Slot != "AMS 1 / Slot 4" {
+		t.Fatalf("prints: %+v", l)
+	}
+}

@@ -604,7 +604,7 @@ async function settings() {
     <p>${!pr.configured ? '<span class="muted">Not set up.</span>' : pr.connected ? `Connected.${pr.last_report ? ' Last report ' + esc(when(pr.last_report)) + '.' : pr.messages ? ` ${pr.messages} messages received, none listing filament slots.` : ' Nothing received yet: if this stays, check the serial number.'}` : `<b>Not connected.</b> ${esc(pr.error || 'Trying…')}`}
       ${pr.messages ? ' <a href="/api/printer/raw" target="_blank" rel="noopener">Raw report</a>' : ''}</p>
     ${pr.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th></th></tr></thead><tbody>${pr.trays.map(t => `<tr><td class="nowrap">${esc(t.slot)}</td>
-      <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')}${t.remain_g != null ? `, ${t.remain_g} g left` : t.remain == null ? '' : `, ${t.remain}% left`} <span class="muted">not in the inventory</span>`}</td>
+      <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')}${t.remain_g != null ? '' : t.remain == null ? '' : `, ${t.remain}% left`} <span class="muted">not in the inventory</span>`}</td>
       <td>${t.spool_id ? '' : `<button class="p-add" data-uid="${esc(t.tray_uid)}">Add to inventory</button>`}</td></tr>`).join('')}</tbody></table>
       ${pr.trays.filter(t => !t.spool_id).length > 1 ? '<p><button id="p-add-all">Add all to inventory</button></p>' : ''}
       ${pr.trays.some(t => !t.spool_id) ? '<p class="muted">A roll added from the printer is marked as in the printer and has no weight until it is next weighed at the station.</p>' : ''}` : ''}</div>
@@ -744,6 +744,7 @@ async function printer() {
   main.innerHTML = `<div id="pr-status"></div><div class="panel" id="pr-cam" style="display:none"><h2>Camera</h2><img id="pr-img" alt="Printer camera" style="max-width:100%;border-radius:6px;display:block"></div>`;
   const deg = (v, t) => v == null ? '–' : `${Math.round(v)}°C${t ? ` <span class="muted">→ ${Math.round(t)}°C</span>` : ''}`;
   const left = m => m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+  let rolls = {};
   const draw = n => {
     const busy = ['RUNNING', 'PREPARE', 'PAUSE'].includes(n.state);
     $('#pr-status').innerHTML = !n.configured ? '<div class="panel empty">No printer is set up. Add one under <a href="#settings">Settings</a>.</div>'
@@ -761,9 +762,9 @@ async function printer() {
         ${n.storage ? `<dt>Storage</dt><dd>${esc(n.storage)}</dd>` : ''}
         <dt>Last report</dt><dd>${esc(when(n.last_message || n.last_report)) || '–'}</dd></dl></div>
       <div class="panel"><h2>Filament</h2>
-      ${n.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th class="num" title="The printer's own count, which assumes each roll started full">Left, by the printer</th></tr></thead><tbody>${n.trays.map(t => `<tr><td class="nowrap">${t.slot === n.active_slot ? '<b>' + esc(t.slot) + '</b> <span class="muted">feeding</span>' : esc(t.slot)}</td>
+      ${n.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th class="num">Left</th></tr></thead><tbody>${n.trays.map(t => `<tr><td class="nowrap">${t.slot === n.active_slot ? '<b>' + esc(t.slot) + '</b> <span class="muted">feeding</span>' : esc(t.slot)}</td>
         <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')} <span class="muted">not in the inventory</span>`}</td>
-        <td class="num nowrap">${t.remain_g != null ? `${t.remain_g} g <span class="muted">${t.remain}%</span>` : t.remain != null ? t.remain + '%' : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
+        <td class="num nowrap">${rolls[t.spool_id] ? grams(rolls[t.spool_id]) : t.remain_g != null ? `<span class="muted" title="The printer's count since this roll was loaded; it starts every roll at full">${t.remain_g} g by the printer's count</span>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
       ${n.zones.map(z => `<p class="muted">${esc(z.slots.length && z.slots.every(x => x.includes(' / Slot ')) ? 'Slots ' + z.slots.map(x => x.split(' / Slot ')[1]).join(', ') : z.slots.join(', '))}: ${[z.humidity_pct == null ? '' : Math.round(z.humidity_pct) + '% humidity', z.temp_c == null ? '' : Math.round(z.temp_c) + '°C', z.drying ? 'drying' : ''].filter(Boolean).join(', ')}</p>`).join('')}</div>`;
   };
   // Pictures are fetched one after another and swapped in once loaded, so
@@ -776,7 +777,11 @@ async function printer() {
     i.onerror = () => setTimeout(shot, 10000);
     i.src = '/api/printer/camera?t=' + Date.now();
   };
-  const refresh = async () => draw(await api('GET', 'printer/now'));
+  const refresh = async () => {
+    const [n, spools] = await Promise.all([api('GET', 'printer/now'), api('GET', 'spools')]);
+    rolls = Object.fromEntries(spools.map(sp => [sp.id, sp]));
+    draw(n);
+  };
   await refresh();
   shot();
   printer.t = setInterval(() => $('#pr-status') ? refresh().catch(() => { }) : clearInterval(printer.t), 3000);

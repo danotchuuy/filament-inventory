@@ -299,6 +299,7 @@ func (p *printerLink) countTrays() {
 	}
 	trays := append([]PrinterTray{}, p.status.Trays...)
 	for i := range trays {
+		trays[i].RemainG = nil
 		if v, ok := left[trays[i].Slot]; ok {
 			g, pct := v[0], v[1]
 			trays[i].RemainG, trays[i].Remain = &g, &pct
@@ -308,11 +309,46 @@ func (p *printerLink) countTrays() {
 }
 
 // virRemain reads what the printer counts as left in each slot, as grams
-// and percent by slot key. The H3C keeps this running count in a list
-// beside its filament unit ("vir_slot", numbered like a job's slot codes)
-// while the unit's own trays always read full. The caller holds p.mu.
+// and percent by slot key. The count starts again at a full roll whenever a
+// roll is loaded, so only how far it falls means anything.
+//
+// The H3C keeps it in one of two places. A roll fed through the filament
+// unit is counted on its tray. A roll in the unit but threaded straight to
+// its nozzle, as an external spool would be, leaves the tray reading full
+// and is counted in "vir_slot", numbered like a job's slot codes; which of
+// those entries are live is told by the nozzles that name them as their
+// feed, since an entry keeps its last figure after the roll has gone. The
+// caller holds p.mu.
 func (p *printerLink) virRemain() map[string][2]int {
 	out := map[string][2]int{}
+	units, _ := dig(p.state, "print", "ams", "ams").([]any)
+	for _, u := range units {
+		um, _ := u.(map[string]any)
+		if um == nil {
+			continue
+		}
+		trays, _ := um["tray"].([]any)
+		for _, t := range trays {
+			tm, _ := t.(map[string]any)
+			if tm == nil || tm["remain_g"] == nil {
+				continue
+			}
+			if g := int(numOf(tm["remain_g"])); g >= 0 {
+				out[idOf(um["id"])+"/"+idOf(tm["id"])] = [2]int{g, int(numOf(tm["remain"]))}
+			}
+		}
+	}
+	nozzles, _ := dig(p.state, "print", "device", "nozzle", "info").([]any)
+	fed := map[int]bool{}
+	for _, n := range nozzles {
+		nm, _ := n.(map[string]any)
+		if nm == nil || nm["snow"] == nil {
+			continue
+		}
+		if code := int(numOf(nm["snow"])); code&0xff == 0 && code>>8 >= 247 {
+			fed[code>>8] = true
+		}
+	}
 	vir, _ := dig(p.state, "print", "vir_slot").([]any)
 	for _, v := range vir {
 		m, _ := v.(map[string]any)
@@ -321,7 +357,7 @@ func (p *printerLink) virRemain() map[string][2]int {
 		}
 		id, err := strconv.Atoi(idOf(m["id"]))
 		g := int(numOf(m["remain_g"]))
-		if err != nil || g < 0 {
+		if err != nil || g < 0 || (nozzles != nil && !fed[id]) {
 			continue
 		}
 		if key := slotKey(id<<8, p.slots); key != "" {
