@@ -122,7 +122,9 @@ The tags sit inside the spool's side walls near the hub. Mount the PN532 flat un
 
 ### Enclosure
 
-`enclosure/station.scad` is a parametric OpenSCAD design with four parts: a base tray, a round weighing platform, a spacer for the load cell, and a sloped front cover holding the display and the rotary encoder (7 mm hole). Set `part` at the top of the file to export each one. The base is 170 × 240 mm.
+`enclosure/station.scad` is a parametric OpenSCAD design with four parts: a base tray, a round weighing platform, a spacer for the load cell, and a sloped front cover holding the display and the rotary encoder (7 mm hole). Set `part` at the top of the file to export each one.
+
+The ESP32-S3 sits on its 44-pin expansion board (the 83 × 83 mm "1 into 2" breakout with a DC jack sold in kits with the dev board), which is too large to go under the platform. It has its own open tray on the right of the base and screws to four posts with M3 screws; the 2.9 mm holes let the screws cut their own thread. The posts are 76.2 mm apart each way, the figure most sellers give (one lists 76 × 76.5 mm), so measure your board and set `exp_pitch_x` and `exp_pitch_y` first. With the tray the base is 262 × 240 mm. Set `exp_board = false` for a bare dev board in a cradle under the platform, which makes the base 170 × 240 mm.
 
 ![Assembly with a spool outline](enclosure/assembly.png)
 
@@ -151,6 +153,8 @@ With nothing on the platform, hold the knob in for 2 seconds, clear the platform
 ## Kiosk screen
 
 `http://<server>:8080/kiosk.html` is a full-screen page for a monitor beside the station, such as a Raspberry Pi with a small display. After each scan it shows the roll, what is left on it and where it goes in large type, with buttons for the roll's state, **Take to the printer**, **Dried today** and **Archive**. Between scans it shows what is waiting to be scanned, in the printer, due for ordering and due for drying.
+
+`kiosk-image/build.sh http://<server>:8080/kiosk.html` builds an SD card image for a Raspberry Pi 4 that boots straight into that page: Raspberry Pi OS Lite with no desktop, and Chromium full-screen under `cage`. It needs Linux with sudo and Docker (used to run the ARM setup under emulation). Write the resulting `.img.xz` to a card of 8 GB or more. The card's `bootfs` partition holds a `kiosk.txt` for the page address, Wi-Fi, screen rotation, time zone and an SSH key; it is applied at every boot. The `kiosk` user has no password, so remote login works only with that key. The image has not been tested on a Pi yet.
 
 The three buttons along the top set the station's mode (normal, receiving a shipment, taking out) from the screen. That mode applies whenever the station's own knob is on normal, and falls back to normal after 15 minutes without a scan.
 

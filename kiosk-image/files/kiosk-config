@@ -1,0 +1,58 @@
+#!/bin/bash
+# Applies /boot/firmware/kiosk.txt at every boot.
+CONF=/boot/firmware/kiosk.txt
+get() { [ -f "$CONF" ] && sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//'; }
+
+url=$(get url); rotate=$(get rotate); tz=$(get timezone)
+ssid=$(get wifi_ssid); psk=$(get wifi_password); country=$(get wifi_country)
+key=$(get ssh_key)
+
+case "$rotate" in 90|180|270) ;; *) rotate=0 ;; esac
+umask 022
+{
+  printf 'KIOSK_URL=%q\n' "$url"
+  printf 'KIOSK_ROTATE=%q\n' "$rotate"
+} > /etc/kiosk.env
+
+if [ -n "$tz" ] && [ -f "/usr/share/zoneinfo/$tz" ]; then
+  ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime
+  echo "$tz" > /etc/timezone
+fi
+
+NM=/etc/NetworkManager/system-connections/kiosk-wifi.nmconnection
+if [ -n "$ssid" ]; then
+  umask 077
+  {
+    printf '[connection]\nid=kiosk-wifi\ntype=wifi\nautoconnect=true\n\n'
+    printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$ssid"
+    if [ -n "$psk" ]; then printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$psk"; fi
+    printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+  } > "$NM"
+  umask 022
+  if [ -n "$country" ]; then
+    country=$(echo "$country" | tr a-z A-Z)
+    if ! grep -q "cfg80211.ieee80211_regdom=$country" /boot/firmware/cmdline.txt; then
+      sed -i -e 's/ cfg80211\.ieee80211_regdom=[A-Za-z]*//' -e "1s/\$/ cfg80211.ieee80211_regdom=$country/" /boot/firmware/cmdline.txt
+    fi
+    iw reg set "$country" 2>/dev/null
+  fi
+  rfkill unblock wifi 2>/dev/null
+  mkdir -p /var/lib/NetworkManager
+  printf '[main]\nNetworkingEnabled=true\nWirelessEnabled=true\nWWANEnabled=true\n' > /var/lib/NetworkManager/NetworkManager.state
+else
+  rm -f "$NM"
+fi
+
+if [ -n "$key" ]; then
+  install -d -m 700 -o kiosk -g kiosk /home/kiosk/.ssh
+  echo "$key" > /home/kiosk/.ssh/authorized_keys
+  chown kiosk:kiosk /home/kiosk/.ssh/authorized_keys
+  chmod 600 /home/kiosk/.ssh/authorized_keys
+  ssh-keygen -A >/dev/null 2>&1
+  systemctl enable ssh >/dev/null 2>&1
+  systemctl start --no-block ssh
+else
+  rm -f /home/kiosk/.ssh/authorized_keys
+  systemctl disable ssh >/dev/null 2>&1
+fi
+exit 0

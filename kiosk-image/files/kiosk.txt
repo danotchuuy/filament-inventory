@@ -1,0 +1,21 @@
+# Filament kiosk settings. Edit this file on the card's "bootfs" partition
+# from any computer, then restart the Pi. Lines starting with # are ignored.
+
+# The page to show.
+url=@URL@
+
+# Wi-Fi. Leave blank to use the Ethernet port.
+wifi_ssid=
+wifi_password=
+# Two-letter country code for Wi-Fi, such as US, GB or DE.
+wifi_country=
+
+# Turn the picture: 0, 90, 180 or 270.
+rotate=0
+
+# Time zone for the clock, such as America/Chicago. Blank leaves it at UTC.
+timezone=
+
+# To allow remote login, paste one SSH public key here (ssh-ed25519 AAAA...).
+# Then: ssh kiosk@filament-kiosk.local
+ssh_key=
