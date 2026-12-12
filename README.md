@@ -124,7 +124,7 @@ The tags sit inside the spool's side walls near the hub. Mount the PN532 flat un
 
 `enclosure/station.scad` is a parametric OpenSCAD design with four parts: a base tray, a round weighing platform, a spacer for the load cell, and a sloped front cover holding the display and the rotary encoder (7 mm hole). Set `part` at the top of the file to export each one.
 
-The display screws to four standoffs behind its window with M2 × 3 mm screws (1.9 mm holes); set `disp_hole_px` and `disp_hole_py` to the hole spacing on your module, and `disp_post_h` to the thickness of its panel.
+The reader sits in a pocket on its pedestal and screws down through its two mounting holes with M3 screws; set `reader_holes` to where the holes are on your board. The display screws to four standoffs behind its window with M2 × 3 mm screws (1.9 mm holes); set `disp_hole_px` and `disp_hole_py` to the hole spacing on your module, and `disp_post_h` to the thickness of its panel.
 
 The ESP32-S3 sits on its 44-pin expansion board (the 83 × 83 mm "1 into 2" breakout with a DC jack sold in kits with the dev board), which is too large to go under the platform. It has its own open tray on the right of the base and screws to four posts with M3 screws; the 2.9 mm holes let the screws cut their own thread. The posts are 76.2 mm apart each way, the figure most sellers give (one lists 76 × 76.5 mm), so measure your board and set `exp_pitch_x` and `exp_pitch_y` first. With the tray the base is 262 × 240 mm. Set `exp_board = false` for a bare dev board in a cradle under the platform, which makes the base 170 × 240 mm.
 

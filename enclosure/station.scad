@@ -49,9 +49,14 @@ tag_radius = 40;   // spool centre to tag centre. MEASURE THIS on a spool.
 reader_w = 42.7;   // along x
 reader_d = 40.4;   // along y
 reader_t = 1.8;    // pocket depth (board thickness)
-reader_gap = 2.5;  // board top to platform underside
+reader_gap = 4;    // board top to platform underside; clears the screw heads
 reader_ledge = 2;  // lip the board rests on
 reader_slot = 16;  // opening for the header and wires, on the +x side
+// The board's two mounting holes, measured from the board's centre, as seen
+// from above with the header on the right. MEASURE YOUR BOARD. [] for none.
+reader_holes = [[-17.8, 16.7], [17.8, -16.7]];
+reader_hole_d = 2.9; // an M3 screw cuts its own thread in this
+reader_post_d = 7;
 
 /* [ESP32-S3 dev board] */
 esp_w = 25.5;
@@ -147,6 +152,14 @@ module lc_holes_at(x_end, dir) {
 // ---------------- base ----------------
 module reader_pedestal() {
   rw = reader_w + 0.4; rd = reader_d + 0.4; rim = 1.8;
+  // posts under the board's mounting holes
+  difference() {
+    intersection() {
+      for (h = reader_holes) translate([reader_x + h[0], reader_y + h[1], 0]) cylinder(d = reader_post_d, h = z_reader - reader_t);
+      translate([reader_x - rw / 2 - rim, reader_y - rd / 2 - rim, 0]) cube([rw + 2 * rim, rd + 2 * rim, z_reader]);
+    }
+    for (h = reader_holes) translate([reader_x + h[0], reader_y + h[1], z_reader - reader_t - 10]) cylinder(d = reader_hole_d, h = 11);
+  }
   difference() {
     translate([reader_x - rw / 2 - rim, reader_y - rd / 2 - rim, 0]) cube([rw + 2 * rim, rd + 2 * rim, z_reader]);
     translate([reader_x - rw / 2, reader_y - rd / 2, z_reader - reader_t]) cube([rw, rd, reader_t + 1]);
