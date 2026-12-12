@@ -62,6 +62,20 @@ usb_h = 9;
 usb_z = 11.5;      // floor to port centre, with the board standing on its pins
 cradle_h = 5;
 
+/* [ESP32-S3 expansion board: 44-pin "1 into 2" breakout with DC jack] */
+// The board is too large to sit under the platform, so it gets its own open
+// tray on the right of the base and screws to four posts with M3 screws.
+exp_board = true;   // false: bare dev board in a cradle under the platform
+exp_w = 83;         // board, along x
+exp_d = 83;         // board, along y
+exp_pitch_x = 76.2; // mounting holes, centre to centre. MEASURE YOUR BOARD:
+exp_pitch_y = 76.2; // sellers list 76 to 76.5 mm
+exp_hole_d = 2.9;   // an M3 screw cuts its own thread in this
+exp_post_d = 7.5;
+exp_post_h = 5;     // room under the board for its solder joints
+exp_clear = 3;      // gap between the board and the tray walls
+exp_cable_w = 60;   // opening in the back wall for the USB and power leads
+
 /* [HX711 board] */
 hx_w = 34;
 hx_d = 21;
@@ -105,6 +119,12 @@ reader_x = 0;
 reader_y = -tag_radius;
 z_reader = z_plate0 - reader_gap;
 r_in = max(corner_r - wall, 0.5);
+side_in_w = exp_w + 2 * exp_clear;                 // inside of the board tray
+side_d = exp_d + 2 * exp_clear + 2 * wall;         // outside, front to back
+side_x1 = zone / 2 + side_in_w + wall;             // outer right face
+side_yc = zone / 2 - side_d / 2;                   // tray sits at the back
+exp_x = zone / 2 + side_in_w / 2;                  // board centre
+exp_y = side_yc;
 bay_in_d = bay_d - 1.5 * wall;
 bay_in_yc = (yf + wall + y_div - wall / 2) / 2;
 slope_y1 = yb - cover_flat;
@@ -112,7 +132,7 @@ slope_a = atan2(cover_back_z - cover_front_z, slope_y1 - yf);
 slope_ym = (yf + slope_y1) / 2;
 slope_zm = (cover_front_z + cover_back_z) / 2;
 
-echo(str("Base footprint: ", zone, " x ", depth, " mm, platform top at z = ", z_plate0 + plate_t));
+echo(str("Base footprint: ", exp_board ? side_x1 + zone / 2 : zone, " x ", depth, " mm, platform top at z = ", z_plate0 + plate_t));
 
 module rr2(w, d, r) { offset(r) square([w - 2 * r, d - 2 * r], center = true); }
 module rrect(w, d, r, h) { linear_extrude(h) rr2(w, d, r); }
@@ -132,6 +152,17 @@ module reader_pedestal() {
   }
 }
 
+// Tray for the expansion board. It overlaps the base's right wall, which the
+// two share.
+module side_tray_outer() {
+  x0 = zone / 2 - 2 * corner_r;
+  translate([(x0 + side_x1) / 2, side_yc, 0]) rrect(side_x1 - x0, side_d, corner_r, z_wall);
+}
+module exp_holes() {
+  for (sx = [-1, 1], sy = [-1, 1]) translate([exp_x + sx * exp_pitch_x / 2, exp_y + sy * exp_pitch_y / 2, 0]) children();
+}
+module exp_posts() { exp_holes() cylinder(d = exp_post_d, h = floor_t + exp_post_h); }
+
 module cradle(x0, y0, w, d, open_back = false) {
   ct = 1.6;
   difference() {
@@ -145,13 +176,18 @@ module base() {
   difference() {
     union() {
       difference() {
-        translate([0, yc, 0]) rrect(zone, depth, corner_r, z_wall);
+        union() {
+          translate([0, yc, 0]) rrect(zone, depth, corner_r, z_wall);
+          if (exp_board) side_tray_outer();
+        }
         translate([0, yc, floor_t]) rrect(zone - 2 * wall, depth - 2 * wall, r_in, z_wall);
+        if (exp_board) translate([exp_x, exp_y, floor_t]) rrect(side_in_w, side_d - 2 * wall, r_in, z_wall);
       }
+      if (exp_board) exp_posts();
       translate([-zone / 2 + wall / 2, y_div - wall / 2, 0]) cube([zone - wall, wall, z_wall]); // divider
       translate([-lc_len / 2, -lc_w / 2 - 2, 0]) cube([lc_mount_len, lc_w + 4, z_bar0]);      // load cell pillar
       reader_pedestal();
-      cradle(esp_x - esp_w / 2 - 0.5, esp_y1 - esp_l - 0.5, esp_w + 1, esp_l + 0.5, open_back = true);
+      if (!exp_board) cradle(esp_x - esp_w / 2 - 0.5, esp_y1 - esp_l - 0.5, esp_w + 1, esp_l + 0.5, open_back = true);
       cradle(hx_x - hx_w / 2 - 0.3, hx_y - hx_d / 2 - 0.3, hx_w + 0.6, hx_d + 0.6);
     }
     // front bay walls are low; the cover stands on them
@@ -163,8 +199,17 @@ module base() {
       cylinder(d = lc_bolt_d, h = z_bar0 + 2);
       cylinder(d = lc_head_d, h = lc_head_h + 1);
     }
-    // USB opening in the back wall
-    translate([esp_x - usb_w / 2, esp_y1 - 1, floor_t + usb_z - usb_h / 2]) cube([usb_w, wall + 2, usb_h]);
+    if (exp_board) {
+      // screw holes in the posts, stopping short of the underside
+      exp_holes() translate([0, 0, 1]) cylinder(d = exp_hole_d, h = 100);
+      // leads out of the back of the tray
+      translate([exp_x - exp_cable_w / 2, zone / 2 - wall - 1, floor_t + exp_post_h]) cube([exp_cable_w, wall + 2, 100]);
+      // wires through to the scale
+      translate([zone / 2 - wall - 1, exp_y - notch_w / 2, floor_t + 4]) cube([wall + 2, notch_w, 100]);
+    } else {
+      // USB opening in the back wall
+      translate([esp_x - usb_w / 2, esp_y1 - 1, floor_t + usb_z - usb_h / 2]) cube([usb_w, wall + 2, usb_h]);
+    }
   }
 }
 
@@ -264,6 +309,7 @@ else {
   color("orange") translate([0, 0, z_bar1]) spacer();
   color("white", 0.85) translate([0, 0, z_plate0]) platform();
   color("silver") cover();
+  if (exp_board) color("green", 0.6) translate([exp_x - exp_w / 2, exp_y - exp_d / 2, floor_t + exp_post_h]) cube([exp_w, exp_d, 1.6]);
   // spool outline, 200 mm across and 67 mm wide
   %translate([0, 0, z_plate0 + plate_t]) difference() {
     cylinder(d = 200, h = 67);

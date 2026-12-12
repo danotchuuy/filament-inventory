@@ -37,3 +37,11 @@
 #define PIN_ENC_A 16  // CLK
 #define PIN_ENC_B 17  // DT
 #define PIN_BUTTON 15 // SW
+
+// Passive piezo buzzer, other leg to GND. -1 if you have none.
+#define PIN_BUZZER 18
+
+// With no spool on it, the platform is re-zeroed whenever it has read a
+// steady weight within this many grams of zero for 20 s, which takes out
+// drift as the room warms and cools. 0 turns this off.
+#define AUTO_ZERO_MAX_G 25

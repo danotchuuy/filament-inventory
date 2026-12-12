@@ -1,0 +1,18 @@
+#!/bin/bash
+# Runs on tty1 after the kiosk user is logged in automatically.
+[ -r /etc/kiosk.env ] && . /etc/kiosk.env
+export KIOSK_URL KIOSK_ROTATE=${KIOSK_ROTATE:-0}
+clear
+if [ -z "$KIOSK_URL" ]; then
+  echo "No page to show: set url= in kiosk.txt on the card, then restart."
+  sleep 60
+  exit 1
+fi
+n=0
+until curl -fsS -m 5 -o /dev/null "$KIOSK_URL"; do
+  n=$((n + 1))
+  printf '\rWaiting for %s (%s)   ' "$KIOSK_URL" "$(hostname -I 2>/dev/null | awk '{print $1}')"
+  [ "$n" -eq 1 ] && printf '\n\nNo answer yet. Settings are in kiosk.txt on the card.\n\n'
+  sleep 3
+done
+exec cage -d -s -- /usr/local/bin/kiosk-browser

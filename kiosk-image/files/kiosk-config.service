@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply kiosk.txt from the boot partition
+After=local-fs.target
+Before=NetworkManager.service getty@tty1.service
+RequiresMountsFor=/boot/firmware
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/kiosk-config
+
+[Install]
+WantedBy=multi-user.target

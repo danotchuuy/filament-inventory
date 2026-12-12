@@ -84,20 +84,44 @@ type Requirement struct {
 	Status    string       `json:"status"`  // best match's status, "incoming", or "missing"
 	ShortG    int          `json:"short_g"` // still to buy, after stock and rolls already on order
 	Matches   []StockMatch `json:"matches"`
+	Near      []StockMatch `json:"near"` // exact matching only: near colours in stock that were not counted
 	Incoming  []Incoming   `json:"incoming"`
+
+	// What the filament this print needs cost, when the price of the roll
+	// it would come from is known: a roll in stock, else one on order.
+	CostCents *int   `json:"cost_cents"`
+	CostFrom  string `json:"cost_from"` // stock | order
+}
+
+// costOf is the price of grams of filament from rolls bought at the given
+// costs: their average price per gram. ok is false when none has a price.
+func costOf(grams int, rolls []Spool) (int, bool) {
+	paid, weight := 0, 0
+	for _, sp := range rolls {
+		if sp.CostCents != nil && sp.NominalG > 0 {
+			paid, weight = paid+*sp.CostCents, weight+sp.NominalG
+		}
+	}
+	if weight == 0 {
+		return 0, false
+	}
+	return (paid*grams + weight/2) / weight, true
 }
 
 // Incoming is a purchased roll that has not been scanned in yet and would
 // serve a requirement.
 type Incoming struct {
-	Product   string `json:"product"`
-	Name      string `json:"name"`
-	ColorCode string `json:"color_code"`
-	Code      string `json:"code"`
-	Rolls     int    `json:"rolls"`
-	Grams     int    `json:"grams"`
-	OrderNo   string `json:"order_no"`
-	OrderedAt string `json:"ordered_at"`
+	Product       string `json:"product"`
+	Name          string `json:"name"`
+	ColorCode     string `json:"color_code"`
+	Code          string `json:"code"`
+	Rolls         int    `json:"rolls"`
+	Grams         int    `json:"grams"`
+	OrderNo       string `json:"order_no"`
+	OrderedAt     string `json:"ordered_at"`
+	UnitCostCents int    `json:"unit_cost_cents"` // paid per roll; 0 when not known, unless a gift
+	Gift          bool   `json:"gift"`
+	NominalG      int    `json:"nominal_g"`
 	// Exact means the purchase is the kit's own filament, matched by code.
 	// Otherwise it is a guess from the purchase's product and colour name,
 	// and is shown without being counted.
@@ -110,8 +134,8 @@ func addIncoming(req *Requirement, orders []Order) {
 	req.Incoming = []Incoming{}
 	for _, o := range orders {
 		for _, it := range o.Items {
-			if it.Pending <= 0 {
-				continue
+			if it.Pending <= 0 || it.Box {
+				continue // nobody knows what is in a box until it is scanned
 			}
 			exact := req.Kit != nil && req.Kit.Code != "" && strings.EqualFold(it.Code, req.Kit.Code)
 			if !exact {
@@ -124,7 +148,13 @@ func addIncoming(req *Requirement, orders []Order) {
 				}
 			}
 			req.Incoming = append(req.Incoming, Incoming{Product: it.Product, Name: it.Name, ColorCode: it.ColorCode,
-				Code: it.Code, Rolls: it.Pending, Grams: it.Pending * it.NominalG, OrderNo: o.OrderNo, OrderedAt: o.OrderedAt, Exact: exact})
+				Code: it.Code, Rolls: it.Pending, Grams: it.Pending * it.NominalG, OrderNo: o.OrderNo, OrderedAt: o.OrderedAt, Exact: exact,
+				UnitCostCents: it.UnitCostCents, NominalG: it.NominalG, Gift: it.Gift})
+			// Nothing in stock to price it from: use the roll on its way.
+			if exact && req.CostCents == nil && (it.UnitCostCents > 0 || it.Gift) && it.NominalG > 0 {
+				c := (it.UnitCostCents*req.Grams + it.NominalG/2) / it.NominalG
+				req.CostCents, req.CostFrom = &c, "order"
+			}
 		}
 	}
 	if req.ShortG <= 0 {
@@ -193,9 +223,13 @@ func rollStatus(rolls []Spool, grams int) (status string, haveG int, use *Spool)
 // filament, rolls carrying its code are the exact match and come first;
 // other rolls of the same material and a near colour are offered as
 // substitutes.
-func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool) Requirement {
+//
+// With exactOnly, only the real thing counts as stock: the kit's own
+// filament when the model names one, else a close colour. Nearer misses are
+// still reported, as Near, so they can be offered as substitutes.
+func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool, exactOnly bool) Requirement {
 	req := Requirement{Type: typ, ColorHex: colorHex, ColorName: ColorName(colorHex + "ff"), Grams: grams,
-		Kit: kit, Status: "missing", ShortG: grams, Matches: []StockMatch{}}
+		Kit: kit, Status: "missing", ShortG: grams, Matches: []StockMatch{}, Near: []StockMatch{}}
 	groups := map[string]*StockMatch{}
 	for _, sp := range stock {
 		exact := kit != nil && hasCode(&sp, kit.Code)
@@ -223,8 +257,19 @@ func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool
 	}
 	for _, g := range groups {
 		g.Status, g.HaveG, g.Use = rollStatus(g.Rolls, grams)
+		if exactOnly && g.Closeness != "exact" && (kit != nil || g.Closeness != "close") {
+			req.Near = append(req.Near, *g)
+			continue
+		}
 		req.Matches = append(req.Matches, *g)
 	}
+	sort.Slice(req.Near, func(i, j int) bool {
+		a, b := req.Near[i], req.Near[j]
+		if a.DeltaE != b.DeltaE {
+			return a.DeltaE < b.DeltaE
+		}
+		return a.Detail+a.ColorHex < b.Detail+b.ColorHex
+	})
 	sort.Slice(req.Matches, func(i, j int) bool {
 		a, b := req.Matches[i], req.Matches[j]
 		if closeRank[a.Closeness] != closeRank[b.Closeness] {
@@ -244,6 +289,15 @@ func planRequirement(typ, colorHex string, grams int, kit *KitRef, stock []Spool
 		req.ShortG = 0
 		if best.Status == "short" {
 			req.ShortG = grams - best.HaveG
+		}
+		// Priced from the roll that would be used, else from the others of
+		// the same filament.
+		rolls := best.Rolls
+		if best.Use != nil && best.Use.CostCents != nil {
+			rolls = []Spool{*best.Use}
+		}
+		if c, ok := costOf(grams, rolls); ok {
+			req.CostCents, req.CostFrom = &c, "stock"
 		}
 	}
 	return req
@@ -314,34 +368,28 @@ func pairKit(keys []reqKey, kits []makerworld.KitFilament, stock []Spool) map[in
 		}
 	}
 	// Cheapest assignment overall, so one ambiguous colour cannot steal
-	// another's partner. The lists are a handful long, so try them all.
-	best, bestCost := make([]int, len(kits)), math.Inf(1)
-	cur, used := make([]int, len(kits)), make([]bool, len(keys))
-	var walk func(i int, total float64)
-	walk = func(i int, total float64) {
-		if total >= bestCost {
-			return
-		}
-		if i == len(kits) {
-			bestCost = total
-			copy(best, cur)
-			return
-		}
-		for j := range keys {
-			if !used[j] && cost[i][j] < none {
-				used[j], cur[i] = true, j
-				walk(i+1, total+cost[i][j])
-				used[j] = false
+	// another's partner. The matrix is made square: spare rows stand for
+	// colours no kit filament claims, spare columns for kit filaments left
+	// without a colour, and a pair that is out of reach costs the same as
+	// no pair at all.
+	n := max(len(kits), len(keys))
+	sq := make([][]float64, n)
+	for i := range sq {
+		sq[i] = make([]float64, n)
+		for j := range sq[i] {
+			switch {
+			case i < len(kits) && j < len(keys):
+				sq[i][j] = cost[i][j]
+			case i < len(kits):
+				sq[i][j] = none
 			}
 		}
-		cur[i] = -1
-		walk(i+1, total+none)
 	}
-	if len(kits) <= 8 && len(keys) <= 8 {
-		walk(0, 0)
-	} else {
-		for i := range best {
-			best[i] = -1
+	best := make([]int, len(kits))
+	for i, j := range assign(sq)[:len(kits)] {
+		best[i] = -1
+		if j < len(keys) && cost[i][j] < none {
+			best[i] = j
 		}
 	}
 	out := map[int]KitRef{}
@@ -363,6 +411,59 @@ func pairKit(keys []reqKey, kits []makerworld.KitFilament, stock []Spool) map[in
 	}
 	if len(freeKits) == 1 && len(freeReqs) == 1 {
 		out[freeReqs[0]] = KitRef{kits[freeKits[0]], "elimination"}
+	}
+	return out
+}
+
+// assign solves the assignment problem for a square cost matrix: it returns,
+// for each row, the column it is given so that the total cost is least
+// (the Hungarian method, in its usual potentials form).
+func assign(cost [][]float64) []int {
+	n := len(cost)
+	u, v := make([]float64, n+1), make([]float64, n+1)
+	p, way := make([]int, n+1), make([]int, n+1)
+	for i := 1; i <= n; i++ {
+		p[0] = i
+		j0 := 0
+		minv := make([]float64, n+1)
+		for j := range minv {
+			minv[j] = math.Inf(1)
+		}
+		used := make([]bool, n+1)
+		for {
+			used[j0] = true
+			i0, delta, j1 := p[j0], math.Inf(1), 0
+			for j := 1; j <= n; j++ {
+				if used[j] {
+					continue
+				}
+				if cur := cost[i0-1][j-1] - u[i0] - v[j]; cur < minv[j] {
+					minv[j], way[j] = cur, j0
+				}
+				if minv[j] < delta {
+					delta, j1 = minv[j], j
+				}
+			}
+			for j := 0; j <= n; j++ {
+				if used[j] {
+					u[p[j]] += delta
+					v[j] -= delta
+				} else {
+					minv[j] -= delta
+				}
+			}
+			if j0 = j1; p[j0] == 0 {
+				break
+			}
+		}
+		for j0 != 0 {
+			j1 := way[j0]
+			p[j0], j0 = p[j1], j1
+		}
+	}
+	out := make([]int, n)
+	for j := 1; j <= n; j++ {
+		out[p[j]-1] = j - 1
 	}
 	return out
 }
@@ -499,7 +600,7 @@ func (s *Server) handleMakerworld(w http.ResponseWriter, r *http.Request) {
 			kit = &ref
 			paired[ref.SKU] = true
 		}
-		req := planRequirement(k.typ, k.color, int(math.Ceil(need[k])), kit, stock)
+		req := planRequirement(k.typ, k.color, int(math.Ceil(need[k])), kit, stock, q.Get("match") == "exact")
 		addIncoming(&req, orders)
 		reqs = append(reqs, req)
 	}

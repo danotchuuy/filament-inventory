@@ -11,6 +11,7 @@ var palette = []struct {
 	{"Dark Green", 20, 90, 50}, {"Lime", 160, 220, 40}, {"Teal", 0, 140, 140}, {"Cyan", 0, 190, 230},
 	{"Blue", 30, 90, 220}, {"Navy", 20, 30, 100}, {"Purple", 120, 50, 170}, {"Magenta", 220, 40, 160},
 	{"Pink", 250, 150, 190}, {"Brown", 120, 75, 40}, {"Beige", 225, 205, 165}, {"Gold", 212, 175, 55},
+	{"Tan", 185, 155, 110},
 }
 
 // ColorName gives a rough name for an RRGGBBAA colour. The tag carries no
@@ -22,6 +23,21 @@ func ColorName(rgba string) string {
 	}
 	if b[3] < 0x80 {
 		return "Clear"
+	}
+	// Greys first, by how light they are: against the palette a dark grey
+	// lands nearer a dark green or navy than it does plain grey.
+	if hi, lo := max(b[0], b[1], b[2]), min(b[0], b[1], b[2]); hi-lo <= 28 {
+		switch l := (int(b[0]) + int(b[1]) + int(b[2])) / 3; {
+		case l < 36:
+			return "Black"
+		case l < 96:
+			return "Dark Gray"
+		case l < 168:
+			return "Gray"
+		case l < 226:
+			return "Silver"
+		}
+		return "White"
 	}
 	best, bestD := "", 1<<30
 	for _, p := range palette {

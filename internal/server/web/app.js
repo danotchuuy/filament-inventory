@@ -5,9 +5,12 @@ const main = $('#main'), dlg = $('#dlg');
 // Tag strings and user notes are untrusted: everything goes through esc().
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const css = hex => /^[0-9a-f]{6,8}$/i.test(hex || '') ? '#' + hex : 'transparent';
+// Whether a colour is dark enough to need light text on it.
+const dark = hex => { const n = parseInt((hex || '').slice(0, 6), 16); return !isNaN(n) && (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) < 140; };
 const sw = sp => `<span class="sw" style="background:${css(sp.color_hex)}"></span>`;
 const name = sp => `${esc(sp.detail)} <span class="muted">${esc(sp.color_name)}</span>`;
-const grams = sp => sp.remaining_g == null ? '<span class="muted">not weighed</span>' : `${sp.remaining_g} g`;
+const grams = sp => sp.remaining_g == null ? '<span class="muted">not weighed</span>'
+  : sp.estimated ? `<span title="Estimated: ${sp.est_used_g} g printed since it was last weighed${sp.gross_g == null ? ', and it has never been weighed, so it is taken to have started full' : ''}">≈ ${sp.remaining_g} g</span>` : `${sp.remaining_g} g`;
 const where = sp => sp.location ? esc(sp.location) : '<span class="muted">not placed</span>';
 const when = t => t ? new Date(t).toLocaleString() : '';
 const money = (cents, cur = 'USD') => cents == null ? '' : new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(cents / 100);
@@ -29,26 +32,47 @@ function toast(msg) {
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 
 // ---------- inventory ----------
-let invFilter = { q: '', form: '', archived: false };
+let invFilter = { q: '', form: '', archived: false, summary: true };
+// A table of filament left, by filament type down and roll state across.
+function stockSummary(rows, states) {
+  const NONE = 'No state';
+  const cols = [...states.map(t => t.name), NONE].filter(c => rows.some(s => (s.state || NONE) === c));
+  const types = [...new Set(rows.map(s => s.detail || s.material || 'Unknown'))].sort((a, b) => a.localeCompare(b));
+  if (!types.length) return '';
+  const kg = g => (g / 1000).toFixed(g >= 10000 ? 1 : 2) + ' kg';
+  const cell = l => {
+    if (!l.length) return '<td class="num muted">–</td>';
+    const unweighed = l.filter(s => s.remaining_g == null).length;
+    return `<td class="num" title="${l.length} roll${l.length === 1 ? '' : 's'}${unweighed ? `, ${unweighed} not weighed` : ''}">${kg(l.reduce((t, s) => t + (s.remaining_g || 0), 0))} <span class="muted">(${l.length})</span></td>`;
+  };
+  const pick = (type, col) => rows.filter(s => (type == null || (s.detail || s.material || 'Unknown') === type) && (col == null || (s.state || NONE) === col));
+  return `<details class="panel" ${invFilter.summary ? 'open' : ''} id="summary"><summary><b>Summary</b> <span class="muted">filament left by type and state; rolls in brackets</span></summary>
+    <div style="overflow-x:auto"><table><thead><tr><th>Filament</th>${cols.map(c => `<th class="num">${esc(c)}</th>`).join('')}<th class="num">Total</th></tr></thead>
+    <tbody>${types.map(t => `<tr><td>${esc(t)}</td>${cols.map(c => cell(pick(t, c))).join('')}${cell(pick(t, null))}</tr>`).join('')}
+    <tr style="font-weight:600"><td>Total</td>${cols.map(c => cell(pick(null, c))).join('')}${cell(rows)}</tr></tbody></table></div></details>`;
+}
+
 async function inventory() {
-  const spools = await api('GET', 'spools' + (invFilter.archived ? '?archived=1' : ''));
+  const [spools, states, st] = await Promise.all([api('GET', 'spools' + (invFilter.archived ? '?archived=1' : '')), api('GET', 'states'), api('GET', 'settings')]);
+  const flags = s => (s.unscanned ? ' <span class="badge">not scanned</span>' : '') + (s.empty ? ' <span class="badge warn">empty</span>' : '') + (s.needs_dry ? ' <span class="badge warn" title="Open longer than the drying limit">needs drying</span>' : '');
   const q = invFilter.q.toLowerCase();
   const rows = spools.filter(s => (!invFilter.form || s.form === invFilter.form) &&
     (!q || `${s.detail} ${s.color_name} ${s.location} ${s.note}`.toLowerCase().includes(q)));
-  main.innerHTML = `<div class="panel">
+  main.innerHTML = `${invFilter.archived ? '' : stockSummary(rows, states)}<div class="panel">
     <div class="row" style="margin-bottom:12px">
       <label>Search <input id="q" value="${esc(invFilter.q)}" placeholder="material, colour, rack"></label>
       <label>Type <select id="form"><option value="">All</option><option value="spool">Spools</option><option value="refill">Refills</option></select></label>
       <label>Show <select id="arch"><option value="">In stock</option><option value="1">Archived</option></select></label>
-      <span class="muted">${rows.length} of ${spools.length}${rows.some(s => s.value_cents != null) ? ` · ${money(rows.reduce((t, s) => t + (s.value_cents || 0), 0))} of filament left on the rolls with a known cost` : ''}</span>
+      <span class="muted">${rows.length} of ${spools.length}${rows.some(s => s.value_cents != null) ? ` · ${money(rows.reduce((t, s) => t + (s.value_cents || 0), 0))} of filament left on the rolls with a known cost` : ''} · ${st.empty_spools} empty spool${st.empty_spools === 1 ? '' : 's'} on hand</span>
     </div>
     ${rows.length ? `<table><thead><tr><th>Filament</th><th>Type</th><th class="num">Remaining</th><th>Location</th><th>Last weighed</th></tr></thead>
     <tbody>${rows.map(s => `<tr class="click" data-id="${s.id}">
-      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span>${s.unscanned ? ' <span class="badge">not scanned</span>' : ''}</td>
+      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span>${flags(s)}</td>
       <td class="num">${grams(s)}${s.percent == null ? '' : `<span class="bar"><i style="width:${s.percent}%"></i></span>`}</td>
       <td>${where(s)}</td><td class="muted">${esc(when(s.weighed_at))}</td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${spools.length ? 'Nothing matches.' : 'No spools yet. Scan one at the station, or try the simulator on the Station tab.'}</div>`}
   </div>`;
+  if ($('#summary')) $('#summary').ontoggle = e => { invFilter.summary = e.target.open; };
   $('#form').value = invFilter.form; $('#arch').value = invFilter.archived ? '1' : '';
   $('#q').oninput = e => { invFilter.q = e.target.value; clearTimeout(inventory.t); inventory.t = setTimeout(() => inventory().then(() => { const i = $('#q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }), 250); };
   $('#form').onchange = e => { invFilter.form = e.target.value; inventory(); };
@@ -60,7 +84,7 @@ async function inventory() {
 async function spoolDialog(id) {
   const [{ spool: s, weighings, same_filament }, racks, orders] = await Promise.all([api('GET', 'spools/' + id), api('GET', 'racks'), api('GET', 'orders')]);
   const states = await api('GET', 'states');
-  const pendingOpts = orders.flatMap(o => o.items.filter(i => i.pending > 0 || i.id === s.order_item_id).map(i =>
+  const pendingOpts = orders.flatMap(o => o.items.filter(i => i.pending > 0 || i.open || i.id === s.order_item_id).map(i =>
     `<option value="${i.id}" ${i.id === s.order_item_id ? 'selected' : ''}>${esc(i.product)} ${esc(i.name)} · ${esc(money(i.unit_cost_cents, o.currency))} · ${esc(o.order_no || o.ordered_at)}</option>`));
   const free = racks.flatMap(r => r.slots.filter(x => !x.spool).map(x =>
     `<option value="${x.id}">${esc(r.name)}${x.side ? ' / Side ' + esc(x.side) : ''} / Row ${x.row} / Slot ${x.slot}</option>`));
@@ -74,7 +98,7 @@ async function spoolDialog(id) {
       <dt>Scale reading</dt><dd>${s.gross_g == null ? '—' : s.gross_g + ' g'}${s.sealed ? '' : `, less ${s.tare_g} g empty weight${s.tare_override_g == null ? '' : ' (set for this one)'}`}</dd>
       <dt>Cost</dt><dd>${s.cost_cents == null ? '<span class="muted">not known</span>' : `${esc(money(s.cost_cents))} new${s.value_cents == null ? '' : `, ${esc(money(s.value_cents))} of filament left`}`}</dd>
       <dt>Print temps</dt><dd>nozzle ${s.hotend_min_c}–${s.hotend_max_c} °C, bed ${s.bed_temp_c} °C</dd>
-      <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h</dd>
+      <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h${s.dried_at ? ` · last dried ${esc(new Date(s.dried_at).toLocaleDateString())}` : ''}${s.opened_at ? ` · opened ${esc(new Date(s.opened_at).toLocaleDateString())}` : ''}${s.needs_dry ? ' <span class="badge warn">needs drying</span>' : ''}</dd>
       <dt>Made</dt><dd>${esc(s.produced_at) || '—'}</dd>
       <dt>Tag</dt><dd class="muted">${esc(s.material_id)} ${esc(s.variant_id)} · #${esc(s.color_hex)} · ${esc(s.tray_uid.slice(0, 12))}…</dd>
     </dl>
@@ -99,6 +123,7 @@ async function spoolDialog(id) {
     <h3>Actions</h3>
     <div class="row">
       <button id="d-form">${s.form === 'refill' ? 'Loaded onto a spool' : 'This is a bare refill'}</button>
+      ${s.archived ? '' : `<button id="d-printer">${s.in_printer ? 'Back from the printer' : 'Take to the printer'}</button><button id="d-dried">Dried today</button>`}
       <button id="d-arch">${s.archived ? 'Restore' : 'Archive (used up)'}</button>
       <button class="danger" id="d-del">Delete</button>
       <button id="d-close" style="margin-left:auto">Close</button>
@@ -126,6 +151,11 @@ async function spoolDialog(id) {
     const r = await api('PATCH', 'spools/' + id, { form: s.form === 'refill' ? 'spool' : 'refill' });
     await done(r.location ? 'Now goes in ' + r.location : `No free ${r.form} slot`);
   });
+  if ($('#d-printer')) $('#d-printer').onclick = guard(async () => {
+    const r = await api('PATCH', 'spools/' + id, { in_printer: !s.in_printer });
+    await done(r.location ? 'Now: ' + r.location : `No free ${r.form} slot`);
+  });
+  if ($('#d-dried')) $('#d-dried').onclick = guard(async () => { await api('PATCH', 'spools/' + id, { dried: true }); await done('Marked as dried today'); });
   $('#d-arch').onclick = guard(async () => { await api('PATCH', 'spools/' + id, { archived: !s.archived }); await done(s.archived ? 'Restored' : 'Archived'); });
   $('#d-del').onclick = guard(async () => {
     if (!confirm(s.unscanned ? 'Remove this roll from the rack? It goes back to the waiting list on the Purchases page.' : 'Delete this spool and its weigh history? Scanning it again will register it as new.')) return;
@@ -176,11 +206,20 @@ async function find() {
 // ---------- check a MakerWorld model ----------
 let modelState = { url: '', profiles: null, data: null };
 const hexSw = hex => `<span class="sw" style="background:${css(hex)}"></span>`;
-const kitName = k => `${k.product} ${k.name}${k.color_code ? ` (${k.color_code})` : ''}`;
+// The store names a colour with its line in front ("Matte Terracotta" of "PLA Matte"); say the line once.
+const kitName = k => {
+  const line = k.product.split(' ').pop();
+  const colour = k.name.toLowerCase().startsWith(line.toLowerCase() + ' ') ? k.name.slice(line.length + 1) : k.name;
+  return `${k.product} ${colour}${k.color_code ? ` (${k.color_code})` : ''}`;
+};
 const link = (url, text) => /^https:\/\//.test(url || '') ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
 const rollsFor = g => { const n = Math.ceil(g / 1000); return `${n} × 1 kg roll${n > 1 ? 's' : ''}`; };
+// How strictly stock is matched to what a model calls for; remembered between visits.
+const matchMode = () => localStorage.getItem('modelMatch') === 'close' ? 'close' : 'exact';
+
 async function loadModel() {
   let path = 'makerworld?url=' + encodeURIComponent(modelState.url);
+  path += '&match=' + matchMode();
   if (modelState.profiles) path += '&profiles=' + modelState.profiles.join(',');
   modelState.data = await api('GET', path);
   modelState.profiles = modelState.data.profiles.filter(p => p.selected).map(p => p.id);
@@ -191,20 +230,30 @@ function modelResult(d) {
     short: ['no', 'Not enough'], unweighed: ['mid', 'In stock, not weighed'], missing: ['no', 'Not in stock'], incoming: ['mid', 'On order'],
   };
   const reqRow = r => {
-    const m = r.matches[0], [cls, text] = label[r.status];
-    const detail = !m ? `Nothing within reach of this colour in ${esc(r.type)}`
+    const m = r.matches[0];
+    // A different filament of a similar colour is worth knowing about, but it is not the one asked for.
+    const [cls, text] = r.status === 'yes' && m && m.closeness !== 'exact' && (r.kit || m.closeness === 'similar')
+      ? ['mid', m.closeness === 'close' ? 'Close colour in stock' : 'Similar colour in stock'] : label[r.status];
+    const near = (r.near || []).slice(0, 3).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} <span class="muted">(${o.closeness} colour, ${o.have_g} g${o.use ? ', ' + where(o.use) : ''})</span>`).join('<br>');
+    const detail = !m ? (near ? `<span class="muted">Not the same filament, but near:</span><br>${near}` : r.incoming.some(i => i.exact) ? 'None in stock yet' : `Nothing within reach of this colour in ${esc(r.type)}`)
       : `${hexSw(m.color_hex)}${esc(m.detail)} <span class="muted">${esc(m.color_name)}, ${m.closeness === 'exact' ? 'the kit filament' : m.closeness + ' colour'}</span><br>` +
-        (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left)</span>`
+        (m.use ? `<b>${where(m.use)}</b> <span class="muted">(${m.use.remaining_g} g left${m.use.cost_cents == null ? '' : `, ${esc(money(m.use.cost_cents))} a roll`})</span>`
           : `<span class="muted">${m.have_g} g weighed across ${m.rolls.length} roll${m.rolls.length > 1 ? 's' : ''}</span>`);
-    const inc = r.incoming.map(i => `<div class="muted" style="margin-top:4px">${i.exact ? 'On order' : 'Possibly on order'}: ${i.rolls} × ${esc(i.product)} ${esc(i.name)}${i.color_code ? ` (${esc(i.color_code)})` : ''}, ${esc(i.order_no || 'order')} ${esc(i.ordered_at)}</div>`).join('');
+    const inc = r.incoming.map(i => `<div class="muted" style="margin-top:4px">${i.exact ? 'On order' : 'Possibly on order'}: ${i.rolls} × ${esc(i.product)} ${esc(i.name)}${i.color_code ? ` (${esc(i.color_code)})` : ''}, ${esc(i.order_no || 'order')} ${esc(i.ordered_at)}${i.gift ? ', free gift' : i.unit_cost_cents ? `, ${esc(money(i.unit_cost_cents))} a roll` : ''}</div>`).join('');
     const more = r.matches.slice(1, 4).map(o => `${hexSw(o.color_hex)}${esc(o.detail)} ${esc(o.color_name)} (${o.have_g} g)`).join(' &nbsp; ');
     const calls = r.kit ? `${link(r.kit.url, kitName(r.kit))} <span class="muted">${esc(r.kit.code)} · #${esc(r.color_hex)}</span>`
       : `${esc(r.type)} <span class="muted">${esc(r.color_name)} #${esc(r.color_hex)}</span>`;
+    const price = r.cost_cents == null ? '<span class="muted">–</span>'
+      : `${esc(money(r.cost_cents))}${r.cost_from === 'order' ? '<div class="muted" style="font-size:12px">roll on order</div>' : ''}`;
     return `<tr><td>${hexSw(r.color_hex)}${calls}</td>
-      <td class="num">${r.grams} g</td><td class="verdict ${cls}" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
+      <td class="num">${r.grams} g</td><td class="num nowrap">${price}</td><td class="verdict ${cls} nowrap" style="font-size:14px">${text}${r.short_g && m ? `, ${r.short_g} g short` : ''}</td>
       <td>${detail}${inc}${more ? `<div class="muted" style="margin-top:4px">Also: ${more}</div>` : ''}</td></tr>`;
   };
   const order = d.requirements.filter(r => r.short_g > 0);
+  const priced = d.requirements.filter(r => r.cost_cents != null);
+  const costRow = priced.length ? `<tr style="font-weight:600"><td>Filament cost of this print</td><td class="num">${priced.reduce((t, r) => t + r.grams, 0)} g</td>
+    <td class="num nowrap">${esc(money(priced.reduce((t, r) => t + r.cost_cents, 0)))}</td>
+    <td colspan="2" class="muted" style="font-weight:400">${priced.length === d.requirements.length ? 'every filament priced' : `${priced.length} of ${d.requirements.length} filaments priced; the rest have no roll in stock or on order with a known price`}</td></tr>` : '';
   const extraOrder = d.kit_extras.filter(k => !k.rolls.length && !k.incoming_rolls);
   const orderText = order.map(r => `${r.kit ? `${kitName(r.kit)} [${r.kit.code}]` : `${r.type} ${r.color_name} (#${r.color_hex})`}: ${r.short_g} g needed, ${rollsFor(r.short_g)}`)
     .concat(extraOrder.map(k => `${kitName(k)} [${k.code}]: amount not known`)).join('\n');
@@ -220,8 +269,8 @@ function modelResult(d) {
       ${esc(p.title)} <span class="muted">${esc(p.printer)} · ${Math.round(p.weight_g)} g · ${p.filaments.length} filament${p.filaments.length === 1 ? '' : 's'}</span></label>`).join('')}
     </div>
     <div class="panel"><h2>Filament needed</h2>
-    ${d.requirements.length ? `<table><thead><tr><th>Model calls for</th><th class="num">Needed</th><th>Stock</th><th>Best match</th></tr></thead>
-      <tbody>${d.requirements.map(reqRow).join('')}</tbody></table>` : '<div class="empty">Select at least one profile.</div>'}
+    ${d.requirements.length ? `<table><thead><tr><th>Model calls for</th><th class="num">Needed</th><th class="num">Cost</th><th>Stock</th><th>Best match</th></tr></thead>
+      <tbody>${d.requirements.map(reqRow).join('')}${costRow}</tbody></table>` : '<div class="empty">Select at least one profile.</div>'}
     ${extras}
     <p class="muted">${d.requirements.some(r => r.kit)
       ? 'Named filaments come from the model\'s kit list and are matched to stock by the code on the spool\'s tag. Each is tied to a sliced colour by tag colour or by its name, so check the swatch beside it makes sense.'
@@ -233,7 +282,16 @@ function modelResult(d) {
 async function model() {
   main.innerHTML = `<div class="panel"><h2>Check a MakerWorld model</h2>
     <div class="row"><label style="flex:1;min-width:260px">Model link <input id="m-url" value="${esc(modelState.url)}" placeholder="https://makerworld.com/en/models/..."></label>
-    <button class="primary" id="m-go">Check</button></div></div><div id="m-out"></div>`;
+    <label>Match stock by <select id="m-match">
+      <option value="exact" title="Only the filament the model names counts; for colours with no named filament, only a close colour">Exact filament</option>
+      <option value="close" title="A close or similar colour of the same material also counts">Close colour</option></select></label>
+    <button class="primary" id="m-go">Check</button></div>
+    <p class="muted" style="margin:8px 0 0">Exact counts only the filament the model names (or, for a colour with no named filament, a close colour). Close also counts a similar colour of the same material, and leaves it off the order list.</p></div><div id="m-out"></div>`;
+  $('#m-match').value = matchMode();
+  $('#m-match').onchange = guard(async e => {
+    localStorage.setItem('modelMatch', e.target.value);
+    if (modelState.data) { await loadModel(); show(); }
+  });
   const show = () => {
     const d = modelState.data;
     if (!d) return;
@@ -263,7 +321,8 @@ const blankItem = () => ({ product: '', name: '', color_code: '', code: '', form
 let draft = { vendor: 'Bambu Lab', order_no: '', ordered_at: '', currency: 'USD', items: [blankItem()], text: '', invoice_id: null };
 async function purchases() {
   const orders = await api('GET', 'orders');
-  const pending = orders.flatMap(o => o.items.filter(i => i.pending > 0).map(i => ({ ...i, o })));
+  const pending = orders.flatMap(o => o.items.filter(i => !i.box && i.pending > 0).map(i => ({ ...i, o })));
+  const boxes = orders.flatMap(o => o.items.filter(i => i.box && i.open).map(i => ({ ...i, o })));
   const itemName = i => `${esc(i.product)} ${esc(i.name)}${i.color_code ? ` <span class="muted">(${esc(i.color_code)})</span>` : ''}`;
   const formOpt = v => ['', 'refill', 'spool'].map(f => `<option value="${f}" ${f === v ? 'selected' : ''}>${f || 'not stated'}</option>`).join('');
   main.innerHTML = `<div class="panel"><h2>Waiting to be scanned</h2>
@@ -271,11 +330,22 @@ async function purchases() {
       <tbody>${pending.map(i => `<tr><td>${itemName(i)}</td>
         <td>${i.code ? esc(i.code) : `<button data-code="${i.id}">Set code</button>`}</td><td>${esc(i.form) || '<span class="muted">not stated</span>'}</td>
         <td class="num">${esc(money(i.unit_cost_cents, i.o.currency))}</td><td class="num">${i.pending} of ${i.qty}</td>
-        <td class="muted">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
-        <td><button data-place="${i.id}" title="Put one of these in a rack without scanning it">Place</button>
+        <td class="muted nowrap">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
+        <td class="nowrap"><button data-place="${i.id}" title="Put one of these in a rack without scanning it">Place</button>
           <button data-drop="${i.id}" data-recv="${i.received}" title="Stop waiting for the rest of this item">Not coming</button></td></tr>`).join('')}</tbody></table>
       <p class="muted">Scanning a new spool at the station takes the oldest waiting roll with the same tag code off this list and gives the spool its cost. Rolls without a code are matched on the product name when only one colour of it is waiting; otherwise link them from the spool's detail view. A roll whose tag cannot be read through its wrapping can be put in a rack with Place; it joins the inventory as unopened and takes on its tag the first time that is scanned.</p>`
       : '<div class="empty">Nothing is waiting. Add an order below when you buy filament.</div>'}</div>
+
+    ${boxes.length ? `<div class="panel"><h2>Boxes being unpacked</h2>
+      <table><thead><tr><th>Box</th><th>Holds</th><th class="num">Rolls scanned</th><th class="num">Each</th><th class="num">Not filament</th><th>Order</th><th></th></tr></thead>
+      <tbody>${boxes.map(i => `<tr><td>${esc(i.product)}</td><td>${esc(i.materials) || '<span class="muted">anything</span>'}</td>
+        <td class="num">${i.received}${i.qty ? ` of ${i.qty}` : ' so far'}</td>
+        <td class="num">${esc(money(i.unit_cost_cents, i.o.currency))}</td><td class="num">${esc(money(i.other_cents, i.o.currency))}</td>
+        <td class="muted nowrap">${esc(i.o.order_no)} ${esc(i.o.ordered_at)}</td>
+        <td class="nowrap"><button data-boxqty="${i.id}" title="Say how many rolls were in the box">Roll count</button>
+          <button data-boxother="${i.id}" title="The part of the price that paid for things other than filament">Not filament</button>
+          <button data-boxclose="${i.id}" title="Everything in it has been scanned">Box is empty</button></td></tr>`).join('')}</tbody></table>
+      <p class="muted">A pack or mystery box does not say which filaments are in it. While the station is in Receiving shipment mode, a new roll that no order names goes to the oldest open box that holds its material, and the box's price is shared equally among its rolls. To move a roll to another box, change its purchase in the roll's detail view.</p></div>` : ''}
 
     <div class="panel"><h2>Add an order</h2>
     <div class="row" style="margin-bottom:12px"><label>Upload a Bambu Lab invoice (PDF) <input id="p-file" type="file" accept="application/pdf,.pdf"></label>
@@ -289,8 +359,15 @@ async function purchases() {
       <label>Date <input id="p-date" type="date" value="${esc(draft.ordered_at)}"></label>
       <label>Currency <input id="p-cur" value="${esc(draft.currency)}" style="width:70px" maxlength="3"></label>
     </div>
-    <table style="margin-top:10px"><thead><tr><th>Product</th><th>Colour name</th><th>Colour code</th><th>Tag code</th><th>Type</th><th>Grams</th><th>Qty</th><th>Price each</th><th></th></tr></thead>
-    <tbody>${draft.items.map((it, n) => `<tr data-n="${n}">
+    <table style="margin-top:10px"><thead><tr><th>Product</th><th>Colour name</th><th>Colour code</th><th>Tag code</th><th>Type</th><th>Grams</th><th>Qty</th><th title="Leave empty if not known; enter 0 for a free gift">Price each</th><th></th></tr></thead>
+    <tbody>${draft.items.map((it, n) => it.box ? `<tr data-n="${n}">
+      <td><input data-f="product" value="${esc(it.product)}" placeholder="Mystery box" style="width:120px"></td>
+      <td colspan="3">Box holding <input data-f="materials" value="${esc(it.materials)}" placeholder="any filament" title="Filament types in it, like PETG or PLA Basic; several separated by commas" style="width:190px"></td>
+      <td><select data-f="form">${formOpt(it.form)}</select></td>
+      <td><input data-f="nominal_g" type="number" min="0" value="${esc(it.nominal_g)}" style="width:80px"></td>
+      <td><input data-f="qty" type="number" min="0" value="${esc(it.qty || '')}" placeholder="?" title="Rolls in the box; leave empty if unknown" style="width:64px"></td>
+      <td><input data-f="cost" type="number" min="0" step="0.01" value="${esc(it.cost)}" title="Price of the whole box" style="width:90px"></td>
+      <td><button data-rm="${n}" title="Remove this line">✕</button></td></tr>` : `<tr data-n="${n}">
       <td><input data-f="product" value="${esc(it.product)}" placeholder="PLA Basic" style="width:120px"></td>
       <td><input data-f="name" value="${esc(it.name)}" placeholder="Black" style="width:150px"></td>
       <td><input data-f="color_code" value="${esc(it.color_code)}" placeholder="10101" style="width:80px"></td>
@@ -300,15 +377,15 @@ async function purchases() {
       <td><input data-f="qty" type="number" min="1" value="${esc(it.qty)}" style="width:64px"></td>
       <td><input data-f="cost" type="number" min="0" step="0.01" value="${esc(it.cost)}" style="width:90px"></td>
       <td><button data-rm="${n}" title="Remove this line">✕</button></td></tr>`).join('')}</tbody></table>
-    <div class="row" style="margin-top:10px"><button id="p-add">Add a line</button><button class="primary" id="p-save">Save order</button></div>
+    <div class="row" style="margin-top:10px"><button id="p-add">Add a line</button><button id="p-addbox">Add a box</button><button class="primary" id="p-save">Save order</button></div>
     <p class="muted">The tag code (like A00-K0) is what lets a scan find its purchase. It is the start of the store SKU and is shown in a spool's detail view under Tag.</p></div>
 
     <div class="panel"><h2>Orders</h2>
-    ${orders.length ? orders.map(o => `<h3>${esc(o.vendor)} ${esc(o.order_no)} <span class="muted">${esc(o.ordered_at)} · ${esc(money(o.items.reduce((t, i) => t + i.unit_cost_cents * i.qty, 0), o.currency))}</span>
+    ${orders.length ? orders.map(o => `<h3>${esc(o.vendor)} ${esc(o.order_no)} <span class="muted">${esc(o.ordered_at)} · ${esc(money(o.items.reduce((t, i) => t + (i.box ? i.box_cost_cents : i.unit_cost_cents * i.qty), 0), o.currency))}</span>
       ${o.invoice_id ? `<a href="/api/invoices/${o.invoice_id}" target="_blank" rel="noopener" style="font-weight:400">invoice PDF</a>` : ''}
       <button class="danger" data-delorder="${o.id}" style="float:right">Delete</button></h3>
-      <table>${o.items.map(i => `<tr><td>${itemName(i)}</td><td class="muted">${esc(i.code)}</td><td class="num">${i.qty} × ${esc(money(i.unit_cost_cents, o.currency))}</td>
-        <td class="num">${i.received} received${i.pending ? `, ${i.pending} waiting` : ''}</td></tr>`).join('')}</table>`).join('')
+      <table>${o.items.map(i => `<tr><td>${itemName(i)}</td><td class="muted">${esc(i.code)}</td><td class="num">${i.box ? `box, ${esc(money(i.box_cost_cents, o.currency))}` : `${i.qty} × ${esc(money(i.unit_cost_cents, o.currency))}`}</td>
+        <td class="num">${i.received} received${i.pending ? `, ${i.pending} waiting` : ''}${i.box ? (i.open ? ', open' : ` <button data-boxopen="${i.id}" title="Let it take more rolls">Reopen</button>`) : ''}</td></tr>`).join('')}</table>`).join('')
       : '<div class="empty">No orders yet.</div>'}</div>`;
 
   const sync = () => {
@@ -316,9 +393,10 @@ async function purchases() {
     main.querySelectorAll('tr[data-n]').forEach(tr => tr.querySelectorAll('[data-f]').forEach(el => { draft.items[tr.dataset.n][el.dataset.f] = el.value; }));
   };
   $('#p-add').onclick = () => { sync(); draft.items.push(blankItem()); purchases(); };
+  $('#p-addbox').onclick = () => { sync(); draft.items.push({ ...blankItem(), box: true, materials: '', qty: 0 }); purchases(); };
   main.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { sync(); draft.items.splice(Number(b.dataset.rm), 1); if (!draft.items.length) draft.items.push(blankItem()); purchases(); });
   const fill = o => {
-    if (o.items.length) draft.items = o.items.map(i => ({ ...i, cost: i.unit_cost_cents ? (i.unit_cost_cents / 100).toFixed(2) : '' }));
+    if (o.items.length) draft.items = o.items.map(i => { const c = i.box ? i.box_cost_cents : i.unit_cost_cents; return { ...i, cost: c || i.gift ? (c / 100).toFixed(2) : '' }; });
     if (o.order_no) draft.order_no = o.order_no;
     if (o.ordered_at) draft.ordered_at = o.ordered_at;
     if (o.vendor) draft.vendor = o.vendor;
@@ -340,9 +418,13 @@ async function purchases() {
   });
   $('#p-save').onclick = guard(async () => {
     sync();
-    const items = draft.items.filter(i => i.product.trim() || i.name.trim()).map(i => ({
+    const items = draft.items.filter(i => i.product.trim() || i.name.trim()).map(i => i.box ? {
+      product: i.product, box: true, materials: i.materials || '', form: i.form, sku: i.sku || '',
+      nominal_g: Number(i.nominal_g) || 1000, qty: Number(i.qty) || 0, box_cost_cents: i.cost === '' ? 0 : toCents(i.cost),
+    } : ({
       product: i.product, name: i.name, color_code: i.color_code, code: i.code, form: i.form, sku: i.sku || '',
       nominal_g: Number(i.nominal_g) || 1000, qty: Number(i.qty) || 1, unit_cost_cents: i.cost === '' ? 0 : toCents(i.cost),
+      gift: i.cost !== '' && toCents(i.cost) === 0, // a price typed as 0 is a free roll; left empty it is not known
     }));
     if (!items.length) return toast('Add at least one line');
     await api('POST', 'orders', { vendor: draft.vendor, order_no: draft.order_no, ordered_at: draft.ordered_at, currency: draft.currency, invoice_id: draft.invoice_id, items });
@@ -355,6 +437,20 @@ async function purchases() {
   }));
   main.querySelectorAll('[data-drop]').forEach(b => b.onclick = guard(async () => {
     await api('PATCH', 'order-items/' + b.dataset.drop, { qty: Number(b.dataset.recv) }); purchases();
+  }));
+  main.querySelectorAll('[data-boxqty]').forEach(b => b.onclick = guard(async () => {
+    const n = prompt('How many rolls of filament were in this box? Enter 0 if you do not know yet.');
+    if (n !== null && n.trim() !== '' && Number(n) >= 0) { await api('PATCH', 'order-items/' + b.dataset.boxqty, { qty: Math.round(Number(n)) }); purchases(); }
+  }));
+  main.querySelectorAll('[data-boxother]').forEach(b => b.onclick = guard(async () => {
+    const v = prompt('How much of the box price paid for things that are not filament? This part is left out of the cost per roll.');
+    if (v !== null && v.trim() !== '' && Number(v) >= 0) { await api('PATCH', 'order-items/' + b.dataset.boxother, { other_cents: toCents(v) }); purchases(); }
+  }));
+  main.querySelectorAll('[data-boxclose]').forEach(b => b.onclick = guard(async () => {
+    await api('PATCH', 'order-items/' + b.dataset.boxclose, { closed: true }); purchases();
+  }));
+  main.querySelectorAll('[data-boxopen]').forEach(b => b.onclick = guard(async () => {
+    await api('PATCH', 'order-items/' + b.dataset.boxopen, { closed: false }); purchases();
   }));
   main.querySelectorAll('[data-place]').forEach(b => b.onclick = guard(async () => {
     const it = pending.find(i => i.id === Number(b.dataset.place));
@@ -397,7 +493,7 @@ async function racks() {
       ${r.sides.map((side, si) => `${side ? `<h3>Side ${esc(side)}</h3>` : ''}
         <div class="grid" style="grid-template-columns:repeat(${r.slots_per_row}, minmax(44px, 1fr))">
         ${r.slots.filter(s => s.side_idx === si).map(s => s.spool
-          ? `<div class="cell full" data-id="${s.spool.id}" style="background:${css(s.spool.color_hex)}" title="${esc(s.spool.detail)} ${esc(s.spool.color_name)}, row ${s.row} slot ${s.slot}">${s.row}-${s.slot}</div>`
+          ? `<div class="cell full ${dark(s.spool.color_hex) ? 'dark' : ''}" data-id="${s.spool.id}" style="background:${css(s.spool.color_hex)}" title="${esc(s.spool.detail)} ${esc(s.spool.color_name)}, row ${s.row} slot ${s.slot}">${s.row}-${s.slot}</div>`
           : `<div class="cell" title="Row ${s.row}, slot ${s.slot}: free">${s.row}-${s.slot}</div>`).join('')}
         </div>`).join('')}</div>`;
   }).join('') + `<div class="panel"><h2>Add a rack</h2>
@@ -448,7 +544,7 @@ async function station() {
       <label>Nominal (g) <input id="s-nom" type="number" value="1000" style="width:90px"></label>
       <label>Scale reading (g) <input id="s-gross" type="number" placeholder="none" style="width:110px"></label>
       <label>State <select id="s-state"><option value="">Let the server pick</option>${simStates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
-      <label>Station mode <select id="s-mode"><option value="">Normal</option><option value="receive">Receive shipment</option></select></label>
+      <label>Station mode <select id="s-mode"><option value="">Normal</option><option value="receive">Receive shipment</option><option value="checkout">Taking out</option></select></label>
       <button class="primary" id="s-go">Scan</button>
     </div></div>
     <div class="panel"><h2>Hardware station</h2>
@@ -471,7 +567,7 @@ async function station() {
 
 // ---------- settings ----------
 async function settings() {
-  const [st, states] = await Promise.all([api('GET', 'settings'), api('GET', 'states')]);
+  const [st, states, pr] = await Promise.all([api('GET', 'settings'), api('GET', 'states'), api('GET', 'printer')]);
   const formSel = v => `<select data-f="form"><option value="spool" ${v === 'spool' ? 'selected' : ''}>Spool</option><option value="refill" ${v === 'refill' ? 'selected' : ''}>Refill</option></select>`;
   const stateRow = t => `<tr data-state="${t.id || ''}">
       <td><input data-f="name" value="${esc(t.name)}" maxlength="40" style="width:240px" placeholder="New state"></td><td>${formSel(t.form)}</td>
@@ -489,7 +585,48 @@ async function settings() {
       <label>Empty spool (g) <input id="t-spool" type="number" min="0" value="${st.tare_spool_g}" style="width:110px"></label>
       <label>Empty refill core (g) <input id="t-refill" type="number" min="0" value="${st.tare_refill_g}" style="width:110px"></label>
       <button class="primary" id="t-save">Save</button>
-    </div></div>`;
+    </div></div>
+    <div class="panel"><h2>Empty rolls and drying</h2>
+    <div class="row">
+      <label title="A weighed roll with this little filament left is offered for archiving">Count as empty at or below (g) <input id="g-empty" type="number" min="0" value="${st.empty_below_g}" style="width:90px"></label>
+      <label title="Goes up when an empty spool is archived, down when a refill is loaded onto one">Empty spools on hand <input id="g-spools" type="number" min="0" value="${st.empty_spools}" style="width:90px"></label>
+      <label title="An open roll of PETG, TPU, nylon and the like is flagged this long after it was opened or last dried; 0 turns it off">Flag for drying after (days) <input id="g-dry" type="number" min="0" value="${st.dry_days}" style="width:90px"></label>
+      <button class="primary" id="g-save">Save</button>
+    </div></div>
+    <div class="panel"><h2>Printer link</h2>
+    <p class="muted">Watches what a Bambu Lab printer has loaded, over the local network, so a tagged roll is marked as in the printer when it is loaded and loses that mark when it is removed. The address is the printer's IP; the serial number and LAN access code are in the printer's network settings.</p>
+    <div class="row">
+      <label>Printer address <input id="p-host" value="${esc(st.printer_host)}" placeholder="192.168.1.50" style="width:150px"></label>
+      <label>Serial number <input id="p-serial" value="${esc(st.printer_serial)}" style="width:180px"></label>
+      <label>Access code <input id="p-code" type="password" placeholder="${st.printer_code_set ? 'saved; type to change' : ''}" style="width:160px" autocomplete="off"></label>
+      <button class="primary" id="p-link">Save</button>
+    </div>
+    <p>${!pr.configured ? '<span class="muted">Not set up.</span>' : pr.connected ? `Connected.${pr.last_report ? ' Last report ' + esc(when(pr.last_report)) + '.' : pr.messages ? ` ${pr.messages} messages received, none listing filament slots.` : ' Nothing received yet: if this stays, check the serial number.'}` : `<b>Not connected.</b> ${esc(pr.error || 'Trying…')}`}
+      ${pr.messages ? ' <a href="/api/printer/raw" target="_blank" rel="noopener">Raw report</a>' : ''}</p>
+    ${pr.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th></th></tr></thead><tbody>${pr.trays.map(t => `<tr><td class="nowrap">${esc(t.slot)}</td>
+      <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')}${t.remain_g != null ? '' : t.remain == null ? '' : `, ${t.remain}% left`} <span class="muted">not in the inventory</span>`}</td>
+      <td>${t.spool_id ? '' : `<button class="p-add" data-uid="${esc(t.tray_uid)}">Add to inventory</button>`}</td></tr>`).join('')}</tbody></table>
+      ${pr.trays.filter(t => !t.spool_id).length > 1 ? '<p><button id="p-add-all">Add all to inventory</button></p>' : ''}
+      ${pr.trays.some(t => !t.spool_id) ? '<p class="muted">A roll added from the printer is marked as in the printer and has no weight until it is next weighed at the station.</p>' : ''}` : ''}</div>
+    <div class="panel"><h2>Backup</h2>
+    <p class="muted">A copy of the database is also saved once a day in the <code>backups</code> folder of the data volume; the last seven are kept. Uploaded invoice PDFs are not in the database: they are in the <code>invoices</code> folder beside it.</p>
+    <a class="button" href="/api/backup" download>Download the database</a></div>`;
+  const addRolls = uid => guard(async () => {
+    const r = await api('POST', 'printer/add', { tray_uid: uid });
+    toast(r.added === 1 ? 'Added 1 roll' : `Added ${r.added} rolls`);
+    settings();
+  });
+  document.querySelectorAll('.p-add').forEach(b => { b.onclick = addRolls(b.dataset.uid); });
+  if ($('#p-add-all')) $('#p-add-all').onclick = addRolls('');
+  $('#g-save').onclick = guard(async () => {
+    await api('PUT', 'settings', { empty_below_g: Number($('#g-empty').value), empty_spools: Number($('#g-spools').value), dry_days: Number($('#g-dry').value) });
+    toast('Saved');
+  });
+  $('#p-link').onclick = guard(async () => {
+    const body = { printer_host: $('#p-host').value, printer_serial: $('#p-serial').value };
+    if ($('#p-code').value) body.printer_code = $('#p-code').value;
+    await api('PUT', 'settings', body); toast('Saved. Connecting…'); setTimeout(() => location.hash === '#settings' && settings(), 4000);
+  });
   main.querySelectorAll('tr[data-state]').forEach(tr => {
     const id = tr.dataset.state, f = n => tr.querySelector(`[data-f="${n}"]`);
     tr.querySelector('[data-save]').onclick = guard(async () => {
@@ -508,7 +645,149 @@ async function settings() {
   });
 }
 
-const pages = { inventory, find, model, purchases, racks, station, settings };
+// ---------- what to order ----------
+async function reorder() {
+  const list = await api('GET', 'reorder');
+  const short = list.filter(r => r.short_g > 0);
+  const kg = g => (g / 1000).toFixed(2) + ' kg';
+  main.innerHTML = `<div class="panel"><h2>To order</h2>
+    ${short.length ? `<table><thead><tr><th>Filament</th><th>Tag code</th><th class="num">In stock</th><th class="num">On its way</th><th class="num">Minimum</th><th class="num">Short by</th><th class="num">Order</th></tr></thead>
+      <tbody>${short.map(r => `<tr><td>${sw(r)}${name(r)}</td><td class="muted">${esc(r.variant_id)}</td><td class="num">${kg(r.stock_g)}</td><td class="num">${r.incoming_rolls ? kg(r.incoming_g) : '–'}</td>
+        <td class="num">${kg(r.min_g)}</td><td class="num">${kg(r.short_g)}</td><td class="num"><b>${r.order_rolls} roll${r.order_rolls === 1 ? '' : 's'}</b></td></tr>`).join('')}</tbody></table>`
+      : `<div class="empty">${list.some(r => r.min_g) ? 'Nothing is below its minimum.' : 'No minimums set yet. Set one below for each filament you always want on hand.'}</div>`}</div>
+    <div class="panel"><h2>Minimums</h2>
+    <p class="muted">The amount of each filament to keep on hand, in grams. Unopened rolls count as full, and rolls waiting on the Purchases page count as on their way. Leave a minimum empty for filaments you do not restock.</p>
+    ${list.length ? `<table><thead><tr><th>Filament</th><th class="num">Rolls</th><th class="num">In stock</th><th class="num">On its way</th><th>Keep at least (g)</th></tr></thead>
+      <tbody>${list.map((r, n) => `<tr><td>${sw(r)}${name(r)}</td><td class="num">${r.rolls}</td><td class="num">${kg(r.stock_g)}</td><td class="num">${r.incoming_rolls ? kg(r.incoming_g) : '–'}</td>
+        <td><input data-min="${n}" type="number" min="0" step="100" value="${r.min_g || ''}" placeholder="none" style="width:110px"></td></tr>`).join('')}</tbody></table>`
+      : '<div class="empty">No filament in the inventory yet.</div>'}</div>`;
+  main.querySelectorAll('[data-min]').forEach(i => i.onchange = guard(async () => {
+    const r = list[i.dataset.min];
+    await api('PUT', 'minimums', { detail: r.detail, color_hex: r.color_hex, color_name: r.color_name, variant_id: r.variant_id, min_g: Math.max(Math.round(Number(i.value) || 0), 0) });
+    toast('Saved'); reorder();
+  }));
+}
+
+// ---------- usage ----------
+async function uploadSlice(file, printId) {
+  const r = await fetch('/api/slices?name=' + encodeURIComponent(file.name) + (printId ? '&print=' + printId : ''), { method: 'POST', body: file });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(data?.error || r.statusText);
+  return data;
+}
+async function usage() {
+  const [months, prints, slices, spools] = await Promise.all([api('GET', 'usage'), api('GET', 'prints'), api('GET', 'slices'), api('GET', 'spools')]);
+  const rolls = spools.filter(sp => !sp.archived).sort((x, y) => (y.in_printer - x.in_printer) || (x.detail + x.color_name).localeCompare(y.detail + y.color_name));
+  const source = p => p.source === 'printer' ? 'counted by the printer' : p.source === 'slice' ? 'from its sliced file' : p.source === 'makerworld' ? 'estimated from MakerWorld' : '';
+  const printPanel = `<div class="panel"><h2>Prints</h2>
+    ${prints.length ? `<table><thead><tr><th>Print</th><th>Filament</th><th class="num">Used</th><th class="num">Cost</th><th></th></tr></thead><tbody>${prints.map(p => {
+      const rows = p.uses.length ? p.uses : [null];
+      const title = p.design_id ? `<a href="https://makerworld.com/en/models/${p.design_id}" target="_blank" rel="noopener">${esc(p.name || 'Print')}</a>` : esc(p.name || 'Print');
+      return rows.map((u, i) => `<tr>${i ? '' : `<td rowspan="${rows.length}">${title}
+        <div class="muted" style="font-size:12px">${esc(when(p.at))}${source(p) ? ' · ' + source(p) : ''}${p.uses.length > 1 ? ` · ${p.grams} g${p.cost_cents == null ? '' : ' · ' + esc(money(p.cost_cents))}` : ''}</div>${p.note ? `<div class="muted" style="font-size:12px">${esc(p.note)}</div>` : ''}</td>`}
+        ${u ? `<td>${u.color_hex ? hexSw(u.color_hex) : ''}${esc(u.filament)} <span class="muted">${esc(u.slot)}${u.spool_id == null ? (u.slot ? ', ' : '') + 'roll not in the inventory' : ''}</span></td>
+        <td class="num">${u.grams} g</td><td class="num">${u.cost_cents == null ? '<span class="muted">–</span>' : esc(money(u.cost_cents))}</td>`
+        : `<td colspan="3">${p.pending ? `<label class="muted">Sliced file <input data-print-file="${p.id}" type="file" accept=".3mf"></label>` : '<span class="muted">nothing counted</span>'}</td>`}
+        ${i ? '' : `<td rowspan="${rows.length}"><button data-del-print="${p.id}" title="Remove this print and give its grams back to the rolls">Remove</button></td>`}</tr>`).join('');
+    }).join('')}</tbody></table>` : '<div class="empty">No prints recorded yet.</div>'}
+    <p class="muted">The printer link records each print as it ends and charges it to the rolls that fed it: by the printer's own count of the grams left in each slot where it keeps one, else from the print's sliced file when one of the same name has been uploaded below, else from MakerWorld's figures when the print was started from there. The grams come off each roll until it is next weighed.</p></div>`;
+  const slicePanel = `<div class="panel"><h2>Sliced files</h2>
+    <div class="row" style="margin-bottom:12px"><label>Upload a sliced file (.gcode.3mf) <input id="sl-file" type="file" accept=".3mf"></label></div>
+    ${slices.length ? `<table><thead><tr><th>File</th><th>Plate</th><th>Filament</th><th class="num">Grams</th><th>Roll</th><th></th></tr></thead><tbody>${slices.map(sl => sl.plates.map((pl, pi) => {
+      const fils = pl.filaments.length ? pl.filaments : [null];
+      return fils.map((f, fi) => `<tr>
+        ${pi || fi ? '' : `<td rowspan="${sl.plates.reduce((t, x) => t + Math.max(x.filaments.length, 1), 0)}">${esc(sl.name)}<div class="muted" style="font-size:12px">${esc(when(sl.at))}</div>
+          <button data-del-slice="${sl.id}" style="margin-top:6px">Delete</button></td>`}
+        ${fi ? '' : `<td rowspan="${fils.length}">${pl.index}</td>`}
+        ${f ? `<td>${f.color_hex ? hexSw(f.color_hex) : ''}${esc(f.type)}</td><td class="num">${f.used_g} g</td>
+          <td><select data-roll="${sl.id}/${pl.index}/${f.slot}" style="max-width:260px"><option value="">not in the inventory</option>${rolls.map(sp =>
+            `<option value="${sp.id}" ${sp.id === f.suggest_spool_id ? 'selected' : ''}>${esc(sp.detail)} ${esc(sp.color_name)}${sp.in_printer ? ' · ' + esc(sp.printer_slot || 'in printer') : ''}</option>`).join('')}</select></td>` : '<td colspan="3" class="muted">no filament</td>'}
+        ${fi ? '' : `<td rowspan="${fils.length}" class="nowrap"><input data-pct="${sl.id}/${pl.index}" type="number" min="1" max="100" value="100" style="width:64px" title="How far the print got"> % <button data-record="${sl.id}/${pl.index}">Record a print</button></td>`}</tr>`).join('');
+    }).join('')).join('')}</tbody></table>` : '<div class="empty">No sliced files uploaded yet.</div>'}
+    <p class="muted">In Bambu Studio, slice the plate, then use the arrow beside <b>Print plate</b> and choose <b>Export plate sliced file</b>. Keep the name the print is sent under: a print the printer reports under the same name is counted from the file, each time it is printed. <b>Record a print</b> counts one by hand, for a print the link did not see; the rolls offered first are the ones in the printer.</p></div>`;
+  const label = m => new Date(m + '-15').toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
+  main.innerHTML = printPanel + slicePanel + (months.length ? months.map(m => `<div class="panel"><h2>${esc(label(m.month))} <span class="muted" style="font-weight:400">${m.grams} g used${m.cost_cents ? ' · ' + esc(money(m.cost_cents)) : ''}</span></h2>
+    <table><thead><tr><th>Filament</th><th class="num">Used</th><th class="num">Cost</th></tr></thead>
+    <tbody>${m.filaments.map(f => `<tr><td>${sw(f)}${name(f)}</td><td class="num">${f.grams} g</td><td class="num">${f.cost_cents ? esc(money(f.cost_cents)) : '<span class="muted">–</span>'}</td></tr>`).join('')}</tbody></table></div>`).join('')
+    + '<p class="muted">Usage is the drop in filament between one weighing of a roll and its next, counted in the month of the later one. Cost covers only rolls whose price is known.</p>'
+    : '<div class="panel empty">No usage recorded yet. It builds up as rolls come back from the printer and are weighed again.</div>');
+  const said = d => toast(d.applied ? `Counted ${d.applied} waiting print${d.applied === 1 ? '' : 's'}` : 'Sliced file saved');
+  $('#sl-file').onchange = guard(async e => {
+    if (!e.target.files[0]) return;
+    said(await uploadSlice(e.target.files[0])); usage();
+  });
+  main.querySelectorAll('[data-print-file]').forEach(i => i.onchange = guard(async () => {
+    if (!i.files[0]) return;
+    said(await uploadSlice(i.files[0], i.dataset.printFile)); usage();
+  }));
+  main.querySelectorAll('[data-del-print]').forEach(b => b.onclick = guard(async () => {
+    if (!confirm('Remove this print? Its grams go back to rolls not weighed since.')) return;
+    await api('DELETE', 'prints/' + b.dataset.delPrint); usage();
+  }));
+  main.querySelectorAll('[data-del-slice]').forEach(b => b.onclick = guard(async () => {
+    await api('DELETE', 'slices/' + b.dataset.delSlice); usage();
+  }));
+  main.querySelectorAll('[data-record]').forEach(b => b.onclick = guard(async () => {
+    const [id, plate] = b.dataset.record.split('/');
+    const rolls = {};
+    main.querySelectorAll(`[data-roll^="${id}/${plate}/"]`).forEach(sel => { if (sel.value) rolls[sel.dataset.roll.split('/')[2]] = Number(sel.value); });
+    const percent = Math.round(Number(main.querySelector(`[data-pct="${id}/${plate}"]`).value)) || 100;
+    await api('POST', `slices/${id}/record`, { plate: Number(plate), percent, rolls });
+    toast('Print recorded'); usage();
+  }));
+}
+
+// ---------- printer ----------
+const printerStates = { RUNNING: 'Printing', PREPARE: 'Preparing', PAUSE: 'Paused', FINISH: 'Finished', FAILED: 'Stopped', IDLE: 'Idle', SLICING: 'Slicing' };
+async function printer() {
+  clearInterval(printer.t);
+  main.innerHTML = `<div id="pr-status"></div><div class="panel" id="pr-cam" style="display:none"><h2>Camera</h2><img id="pr-img" alt="Printer camera" style="max-width:100%;border-radius:6px;display:block"></div>`;
+  const deg = (v, t) => v == null ? '–' : `${Math.round(v)}°C${t ? ` <span class="muted">→ ${Math.round(t)}°C</span>` : ''}`;
+  const left = m => m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+  let rolls = {};
+  const draw = n => {
+    const busy = ['RUNNING', 'PREPARE', 'PAUSE'].includes(n.state);
+    $('#pr-status').innerHTML = !n.configured ? '<div class="panel empty">No printer is set up. Add one under <a href="#settings">Settings</a>.</div>'
+      : !n.connected ? `<div class="panel empty"><b>Not connected.</b> ${esc(n.error || 'Trying…')}</div>`
+      : `<div class="panel"><h2>${esc(printerStates[n.state] || n.state || 'Waiting for the printer')} ${n.job && n.state !== 'IDLE' ? `<span class="muted" style="font-weight:400">${esc(n.job)}</span>` : ''}</h2>
+      ${busy || n.state === 'FAILED' ? `<div style="background:#e5e7eb;border-radius:6px;height:14px;overflow:hidden;margin:6px 0 10px"><div style="background:${n.state === 'FAILED' ? '#b91c1c' : '#2563eb'};height:100%;width:${Math.min(Math.max(n.percent, 0), 100)}%"></div></div>
+        <p>${n.percent}%${n.layers ? ` · layer ${n.layer} of ${n.layers}` : ''}${busy && n.remaining_min ? ` · ${left(n.remaining_min)} left, done about ${esc(new Date(Date.now() + n.remaining_min * 60000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}` : ''}</p>` : ''}
+      ${n.errors.length ? `<p><b>Printer reports a problem:</b> ${n.errors.map(esc).join(', ')}</p>` : ''}
+      <dl><dt>Nozzle</dt><dd>${deg(n.nozzle_c, n.nozzle_target_c)}${n.nozzle ? ` <span class="muted">${esc(n.nozzle)}</span>` : ''}</dd>
+        <dt>Bed</dt><dd>${deg(n.bed_c, n.bed_target_c)}</dd>
+        ${n.chamber_c == null ? '' : `<dt>Chamber</dt><dd>${deg(n.chamber_c)}</dd>`}
+        ${n.speed ? `<dt>Speed</dt><dd>${esc(n.speed)}</dd>` : ''}
+        ${n.active_slot ? `<dt>Feeding from</dt><dd>${esc(n.active_slot)}</dd>` : ''}
+        ${n.wifi ? `<dt>Wi-Fi</dt><dd>${esc(n.wifi)}</dd>` : ''}
+        ${n.storage ? `<dt>Storage</dt><dd>${esc(n.storage)}</dd>` : ''}
+        <dt>Last report</dt><dd>${esc(when(n.last_message || n.last_report)) || '–'}</dd></dl></div>
+      <div class="panel"><h2>Filament</h2>
+      ${n.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th class="num">Left</th></tr></thead><tbody>${n.trays.map(t => `<tr><td class="nowrap">${t.slot === n.active_slot ? '<b>' + esc(t.slot) + '</b> <span class="muted">feeding</span>' : esc(t.slot)}</td>
+        <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')} <span class="muted">not in the inventory</span>`}</td>
+        <td class="num nowrap">${rolls[t.spool_id] ? grams(rolls[t.spool_id]) : t.remain_g != null ? `<span class="muted" title="The printer's count since this roll was loaded; it starts every roll at full">${t.remain_g} g by the printer's count</span>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
+      ${n.zones.map(z => `<p class="muted">${esc(z.slots.length && z.slots.every(x => x.includes(' / Slot ')) ? 'Slots ' + z.slots.map(x => x.split(' / Slot ')[1]).join(', ') : z.slots.join(', '))}: ${[z.humidity_pct == null ? '' : Math.round(z.humidity_pct) + '% humidity', z.temp_c == null ? '' : Math.round(z.temp_c) + '°C', z.drying ? 'drying' : ''].filter(Boolean).join(', ')}</p>`).join('')}</div>`;
+  };
+  // Pictures are fetched one after another and swapped in once loaded, so
+  // a printer that offers none leaves the panel hidden.
+  const run = printer.run = {};
+  const shot = () => {
+    if (printer.run !== run || !$('#pr-img')) return;
+    const i = new Image();
+    i.onload = () => { if ($('#pr-img')) { $('#pr-img').src = i.src; $('#pr-cam').style.display = ''; } setTimeout(shot, 250); };
+    i.onerror = () => setTimeout(shot, 10000);
+    i.src = '/api/printer/camera?t=' + Date.now();
+  };
+  const refresh = async () => {
+    const [n, spools] = await Promise.all([api('GET', 'printer/now'), api('GET', 'spools')]);
+    rolls = Object.fromEntries(spools.map(sp => [sp.id, sp]));
+    draw(n);
+  };
+  await refresh();
+  shot();
+  printer.t = setInterval(() => $('#pr-status') ? refresh().catch(() => { }) : clearInterval(printer.t), 3000);
+}
+
+const pages = { inventory, find, model, purchases, reorder, usage, printer, racks, station, settings };
 async function route() {
   const page = pages[location.hash.slice(1)] ? location.hash.slice(1) : 'inventory';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + page));

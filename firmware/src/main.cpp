@@ -5,8 +5,10 @@
 // belongs. The server also picks the state the roll is probably in (wrapped,
 // bagged, bare...); turn the knob to choose another and press to confirm.
 //
-// With nothing on the platform, turning the knob switches between normal use
-// (rolls coming back from the printer) and receiving a shipment (new rolls).
+// With nothing on the platform, turning the knob picks the mode: normal use
+// (rolls going back on the rack), receiving a shipment (new rolls) to the
+// right, and taking rolls out to the printer to the left. A roll that weighs
+// in empty can be archived with a press of the knob.
 // All inventory logic lives on the server.
 #include <Arduino.h>
 #include <Adafruit_GFX.h>
@@ -53,8 +55,16 @@ static String lastPayload;
 // Receive-shipment mode: scans are of rolls arriving, not coming back from
 // the printer. It switches itself off after a while so that it is not left
 // on by mistake.
-static bool receiveMode = false;
+static const int8_t MODE_CHECKOUT = -1, MODE_NORMAL = 0, MODE_RECEIVE = 1;
+static int8_t mode = MODE_NORMAL;
+static bool emptyOffered = false; // the last result was an empty roll: a press archives it
 static uint32_t modeTouched = 0;
+
+static void beep(uint16_t hz, uint16_t ms) {
+#if PIN_BUZZER >= 0
+  tone(PIN_BUZZER, hz, ms);
+#endif
+}
 static const uint32_t RECEIVE_TIMEOUT_MS = 15UL * 60UL * 1000UL;
 
 // One count per detent: on a falling edge of A, B tells the direction.
@@ -107,15 +117,18 @@ static void drawIdle(float grams) {
   if (showingResult && millis() - resultAt < 60000) return;
   showingResult = false;
   if (idleDirty) {
-    if (receiveMode) {
+    if (mode == MODE_RECEIVE) {
       header("Receiving shipment", ST77XX_ORANGE);
+    } else if (mode == MODE_CHECKOUT) {
+      header("Taking out", ST77XX_MAGENTA);
     } else {
       header("Ready", ST77XX_GREEN);
     }
     tft.setTextColor(DIM);
     tft.setTextSize(1);
     tft.setCursor(8, 180);
-    tft.print(receiveMode ? "Turn the knob back for normal use." : "Turn the knob to receive a shipment.");
+    tft.print(mode == MODE_NORMAL ? "Knob right: receive a shipment. Left: take rolls out."
+                                  : "Turn the knob back for normal use.");
     tft.setTextColor(DIM);
     tft.setTextSize(2);
     tft.setCursor(8, 50);
@@ -180,7 +193,24 @@ static void drawResult(JsonDocument &doc) {
   }
 
   tft.drawFastHLine(8, 100, tft.width() - 16, DIM);
-  if (placed) {
+  emptyOffered = doc["empty"] | false;
+  if (doc["archived"] | false) {
+    tft.setTextColor(ST77XX_ORANGE);
+    tft.setTextSize(3);
+    tft.setCursor(8, 112);
+    tft.print("ARCHIVED");
+    tft.setTextSize(2);
+    tft.setCursor(8, 150);
+    tft.printf("Empty spools: %d", doc["empty_spools"] | 0);
+  } else if (sp["in_printer"] | false) {
+    tft.setTextColor(ST77XX_MAGENTA);
+    tft.setTextSize(3);
+    tft.setCursor(8, 112);
+    tft.print("TO THE PRINTER");
+    tft.setTextSize(2);
+    tft.setCursor(8, 150);
+    tft.print("Its rack slot is free");
+  } else if (placed) {
     tft.setTextColor(ST77XX_YELLOW);
     tft.setTextSize(3);
     tft.setCursor(8, 112);
@@ -209,10 +239,14 @@ static void drawResult(JsonDocument &doc) {
   tft.setTextSize(2);
   tft.setCursor(8, 208);
   tft.print(stateName);
-  tft.setTextColor(DIM);
+  tft.setTextColor(emptyOffered ? ST77XX_RED : DIM);
   tft.setTextSize(1);
   tft.setCursor(8, 230);
-  tft.print(stateCount > 0 ? "Turn the knob to change the state" : (const char *)(doc["message"] | ""));
+  if (emptyOffered) {
+    tft.print("EMPTY? Press the knob to archive it");
+  } else {
+    tft.print(stateCount > 0 ? "Turn the knob to change the state" : (const char *)(doc["message"] | ""));
+  }
   showingResult = true;
   idleDirty = true;
   resultAt = millis();
@@ -280,6 +314,25 @@ static float stableGrams() {
   return last;
 }
 
+// Takes out slow drift: with nothing on the platform, a small steady
+// reading is the scale's zero having moved, so it is zeroed again.
+static void autoZero(float g) {
+#if AUTO_ZERO_MAX_G > 0
+  static uint32_t since = 0;
+  static float ref = 0;
+  if (fabsf(g) > AUTO_ZERO_MAX_G || fabsf(g - ref) > 1.5f) {
+    ref = g;
+    since = millis();
+    return;
+  }
+  if (millis() - since > 20000 && fabsf(g) >= 0.5f) {
+    scale.tare(10);
+    ref = 0;
+    since = millis();
+  }
+#endif
+}
+
 static void calibrate() {
   message("Calibrate", ST77XX_CYAN, "Clear the platform", "Zeroing in 3 s");
   delay(3000);
@@ -328,8 +381,9 @@ static void ensureWifi() {
 }
 
 // Sends a scan. stateId >= 0 re-sends the same placement with the state the
-// user picked on the knob. Returns true when the server answered with a result.
-static bool sendScan(const uint8_t *dump, float grams, long stateId = -1) {
+// user picked on the knob; archive re-sends it asking for an empty roll to be
+// retired. Returns true when the server answered with a result.
+static bool sendScan(const uint8_t *dump, float grams, long stateId = -1, bool archive = false) {
   lastGrams = grams;
   static const char hexChars[] = "0123456789abcdef";
   String body;
@@ -348,7 +402,9 @@ static bool sendScan(const uint8_t *dump, float grams, long stateId = -1) {
     body += ",\"amend\":true,\"state_id\":";
     body += String(stateId);
   }
-  if (receiveMode) body += ",\"mode\":\"receive\"";
+  if (archive) body += stateId >= 0 ? ",\"archive\":true" : ",\"amend\":true,\"archive\":true";
+  if (mode == MODE_RECEIVE) body += ",\"mode\":\"receive\"";
+  if (mode == MODE_CHECKOUT) body += ",\"mode\":\"checkout\"";
   body += "}";
 
   ensureWifi();
@@ -467,23 +523,29 @@ void setup() {
 void loop() {
   handleButton();
 
-  // With nothing on the platform the knob picks the mode: clockwise for
-  // receiving a shipment, back for normal use.
+  // With nothing on the platform the knob picks the mode: one step right
+  // of normal for receiving a shipment, one step left for taking rolls out.
   int32_t turned = encoderDelta();
-  if (turned != 0 && (turned > 0) != receiveMode) {
-    receiveMode = turned > 0;
-    modeTouched = millis();
-    showingResult = false;
-    idleDirty = true;
+  if (turned != 0) {
+    int8_t next = constrain(mode + (turned > 0 ? 1 : -1), MODE_CHECKOUT, MODE_RECEIVE);
+    if (next != mode) {
+      mode = next;
+      modeTouched = millis();
+      showingResult = false;
+      idleDirty = true;
+      beep(1800, 30);
+    }
   }
-  if (receiveMode && millis() - modeTouched > RECEIVE_TIMEOUT_MS) {
-    receiveMode = false;
+  if (mode != MODE_NORMAL && millis() - modeTouched > RECEIVE_TIMEOUT_MS) {
+    mode = MODE_NORMAL;
     idleDirty = true;
   }
 
   uint8_t uid[7], uidLen = 0;
   if (!nfcOk || !nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLen, 150)) {
-    drawIdle(readGrams(1));
+    float g = readGrams(1);
+    autoZero(g);
+    drawIdle(g);
     return;
   }
 
@@ -491,14 +553,17 @@ void loop() {
   if (uidLen != 4 || !readTag(uid, uidLen, dump)) {
     // Either the tag slipped out of range mid-read or it is not a Bambu tag.
     message("Tag", ST77XX_ORANGE, "Could not read tag", "Hold the spool still, or not a Bambu spool");
+    beep(400, 250);
     delay(1500);
     return;
   }
 
+  beep(2400, 40); // tag read
   message("Weighing", ST77XX_CYAN, "Hold still...");
-  modeTouched = millis(); // a scan keeps receive mode alive
+  modeTouched = millis(); // a scan keeps the mode alive
   encoderDelta();
   lastScanOk = sendScan(dump, stableGrams());
+  beep(lastScanOk ? 3000 : 400, lastScanOk ? 90 : 500);
 
   // Leave the result up until the spool has been lifted off, so one
   // placement is one scan. Meanwhile a turn or press of the knob opens the
@@ -511,7 +576,18 @@ void loop() {
       misses++;
     }
     int32_t turned = encoderDelta();
-    if (lastScanOk && stateCount > 0 && (turned != 0 || digitalRead(PIN_BUTTON) == LOW)) {
+    if (lastScanOk && emptyOffered && turned == 0 && digitalRead(PIN_BUTTON) == LOW) {
+      // A press on an empty roll archives it; turning still opens the states.
+      while (digitalRead(PIN_BUTTON) == LOW) delay(10);
+      message("Saving", ST77XX_CYAN, "Archiving...");
+      if (!sendScan(dump, lastGrams, -1, true)) {
+        delay(2000);
+        redrawResult();
+      }
+      beep(1200, 200);
+      encoderDelta();
+      misses = 0;
+    } else if (lastScanOk && stateCount > 0 && (turned != 0 || digitalRead(PIN_BUTTON) == LOW)) {
       long pick = chooseState(turned);
       if (pick < 0 || pick == currentState) {
         redrawResult();

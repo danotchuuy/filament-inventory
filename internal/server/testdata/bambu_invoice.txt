@@ -30,36 +30,36 @@ sam@example.com
 
 
             The Alchemist's Study
-                                                                                   NATRONA(1%)
+                                                                                   COUNTYA(1%)
             SKU: B-ZH179
                                                   1           $21.99                                    $1.10          $21.99
             Variant: The Alchemist's Study -
-                                                                                   WYOMING(4%)
+                                                                                   STATEAA(4%)
             ZH179
 
 
             PETG Translucent
-                                                                                   NATRONA(1%)
+                                                                                   COUNTYA(1%)
             SKU: G01-C0-1.75-1000-SPL
                                                   1           $18.99       $6.65                        $0.61          $12.34
             Variant: Clear (32101) / Filament
-                                                                                   WYOMING(4%)
+                                                                                   STATEAA(4%)
             with spool / 1 kg
 
 
             PLA Basic
-                                                                                   NATRONA(1%)
+                                                                                   COUNTYA(1%)
             SKU: A00-N1-1.75-1000-SPL
                                                   1           $17.99       $6.30                        $0.59          $11.69
             Variant: Cocoa Brown (10802) /
-                                                                                   WYOMING(4%)
+                                                                                   STATEAA(4%)
             Filament with spool / 1kg
 
 
             PLA Basic
-            SKU: A00-D3-1.75-1000-                                                 NATRONA(1%)
+            SKU: A00-D3-1.75-1000-                                                 COUNTYA(1%)
             SPLFREE                               1           $14.99       $5.25                        $0.49           $9.74
-            Variant: Dark Gray (10105) /                                           WYOMING(4%)
+            Variant: Dark Gray (10105) /                                           STATEAA(4%)
             Refill / 1kg
                                                            Product                     Tax      Items
 Items                              Qty   Price(excl.tax)                      Tax
@@ -67,68 +67,68 @@ Items                              Qty   Price(excl.tax)                      Ta
 
 
 PLA Translucent
-                                                                      NATRONA(1%)
+                                                                      COUNTYA(1%)
 SKU: A17-Y0-1.75-1000-SPL
                                     1            $18.99       $6.65                  $0.61     $12.34
 Variant: Mellow Yellow (13410)
-                                                                      WYOMING(4%)
+                                                                      STATEAA(4%)
 / Filament with spool / 1 kg
 
 
 PLA Translucent
-                                                                      NATRONA(1%)
+                                                                      COUNTYA(1%)
 SKU: A17-B1-1.75-1000-SPL
                                     1            $18.99       $6.65                  $0.61     $12.34
 Variant: Blue (13611) / Filament
-                                                                      WYOMING(4%)
+                                                                      STATEAA(4%)
 with spool / 1 kg
 
 
 PLA Galaxy
-                                                                      NATRONA(1%)
+                                                                      COUNTYA(1%)
 SKU: A15-R0-1.75-1000-SPL
                                     1            $24.99       $8.75                  $0.81     $16.24
 Variant: Brown (13203) /
-                                                                      WYOMING(4%)
+                                                                      STATEAA(4%)
 Filament with spool / 1 kg
 
 
 PLA Galaxy
-                                                                      NATRONA(1%)
+                                                                      COUNTYA(1%)
 SKU: A15-G0-1.75-1000-SPL
                                     1            $24.99       $8.75                  $0.81     $16.24
 Variant: Green (13503) /
-                                                                      WYOMING(4%)
+                                                                      STATEAA(4%)
 Filament with spool / 1 kg
 
 
-Bambu Reusable Spool                                                  NATRONA(1%)
+Bambu Reusable Spool                                                  COUNTYA(1%)
 SKU: RSP001                         6            $11.99     $24.00                   $2.40     $47.94
-Variant: Low Temp (≤70°C)                                             WYOMING(4%)
+Variant: Low Temp (≤70°C)                                             STATEAA(4%)
 
 
 Victorian Clock Tower - A
 Book Nook Timepiece
-                                                                      NATRONA(1%)
+                                                                      COUNTYA(1%)
 SKU: B-ZH131
                                     1            $18.89                              $0.95     $18.89
 Variant: Victorian Clock Tower -
-                                                                      WYOMING(4%)
+                                                                      STATEAA(4%)
 A Book Nook Timepiece -
 ZH131
 
 
 PLA Matte
-SKU: A01-R2-1.75-1000-                                                NATRONA(1%)
+SKU: A01-R2-1.75-1000-                                                COUNTYA(1%)
 SPLFREE                             1            $15.99       $5.60                  $0.52     $10.39
-Variant: Terracotta (11203) /                                         WYOMING(4%)
+Variant: Terracotta (11203) /                                         STATEAA(4%)
 Refill / 1kg
 
 
 PLA Matte
-SKU: A01-N2-1.75-1000-                                                NATRONA(1%)
+SKU: A01-N2-1.75-1000-                                                COUNTYA(1%)
 SPLFREE                             1            $15.99       $5.60                  $0.52     $10.39
-Variant: Dark Brown (11801) /                                         WYOMING(4%)
+Variant: Dark Brown (11801) /                                         STATEAA(4%)
 Refill / 1kg
                                                                               Product                     Tax      Items
             Items                               Qty   Price(excl.tax)                            Tax
@@ -136,23 +136,23 @@ Refill / 1kg
 
 
             PLA Basic
-            SKU: A00-K0-1.75-1000-                                                       NATRONA(1%)
+            SKU: A00-K0-1.75-1000-                                                       COUNTYA(1%)
             SPLFREE                              1              $14.99           $5.25                  $0.49      $9.74
-            Variant: Black (10101) / Refill /                                            WYOMING(4%)
+            Variant: Black (10101) / Refill /                                            STATEAA(4%)
             1kg
 
 
             PLA Matte
-            SKU: A01-W3-1.75-1000-                                                       NATRONA(1%)
+            SKU: A01-W3-1.75-1000-                                                       COUNTYA(1%)
             SPLFREE                              1              $15.99           $5.60                  $0.52     $10.39
-            Variant: Bone White (11103) /                                                WYOMING(4%)
+            Variant: Bone White (11103) /                                                STATEAA(4%)
             Refill / 1kg
 
 
             PLA Matte
-            SKU: A01-A2-1.75-1000-                                                       NATRONA(1%)
+            SKU: A01-A2-1.75-1000-                                                       COUNTYA(1%)
             SPLFREE                              1              $15.99           $5.60                  $0.52     $10.39
-            Variant: Mandarin Orange                                                     WYOMING(4%)
+            Variant: Mandarin Orange                                                     STATEAA(4%)
             (11300) / Refill / 1kg
 
 
@@ -173,9 +173,9 @@ Refill / 1kg
 
                                                           Total exclude tax                                      $231.05
 
-                                                                                   NATRONA(1%) $2.29
+                                                                                   COUNTYA(1%) $2.29
                                                           Tax                                                     $11.55
-                                                                                   WYOMING(4%) $9.26
+                                                                                   STATEAA(4%) $9.26
 Thank you for your purchase!
                                                           Net payment                                            $242.60
 

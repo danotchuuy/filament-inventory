@@ -48,17 +48,42 @@ Simulated scans take the same code path as real ones.
 - **Identity.** Both tags on a spool carry the same tray UID, which is the spool's key. Either side can be scanned.
 - **Remaining filament.** The tag does not record usage, so remaining = scale reading − empty weight. The empty weight depends on the state the roll is in, and the scale cannot tell states apart, so each roll has a **state**: new and wrapped, new and unwrapped, part-used in a bag, bare, and so on. Each state has its own empty weight and says whether the roll is a spool or a refill; an unopened state counts the roll as full and ignores the scale. Edit the states under **Settings** and weigh each one empty on your station: the starting values (250 g spool, 35 g refill core) are estimates.
 - **Receiving a shipment.** With nothing on the platform, turn the station's knob clockwise to switch to **Receiving shipment** (turn it back for normal use; it also switches itself off after 15 minutes without a scan). In this mode every roll new to the inventory goes in as wrapped and full. One that matches no waiting purchase is flagged on the display, and a roll already in the inventory is left alone.
+- **Taking a roll out.** Turn the knob one step left of normal for **Taking out**. A roll scanned in this mode is marked as in the printer and its rack slot is freed; scanning it again in normal mode puts it back on a rack. The same can be done with **Take to the printer** in a roll's detail view. Both modes fall back to normal after 15 minutes without a scan.
+- **Empty rolls.** A roll that weighs in with next to nothing left (15 g by default) is flagged as empty, and a press of the knob archives it. Archiving an empty spool adds one to the count of empty spools on hand, shown on the Inventory page; loading a refill onto a spool takes one off.
 - **Choosing the state.** In normal use the server works the state out on each scan. A roll that weighs at least 15 g less than last time has been on the printer, so it becomes the first part-used state. A roll new to the inventory is "wrapped" if it matches a waiting purchase; otherwise a spool is taken to be part-used. In every other case the roll keeps the state it was last in. The station shows the state under the location. Turn the knob to pick another and press to confirm; the same weighing is re-sent with the new state. It can also be changed in the roll's detail view.
 - **Placement.** A rack holds spools, refills, or both. A spool seen for the first time gets the first free slot in a rack that takes its kind, in the order racks were added; what a rack holds can be changed later on the Racks page. It keeps that slot while it is out being printed, so scanning it again sends it back to the same place. Archiving a used-up spool frees the slot.
 - **Scan without weight.** If the platform reads under 30 g the scan only looks the spool up. Hold a tag to the reader to ask "where does this go?".
 - **Refills.** The tag does not say whether a roll is a bare refill, so for a roll with no purchase to go by, a first scan weighing about nominal + refill core is taken to be a refill and anything else a spool. Correct it with the knob or in the detail view. When you load a refill onto a spool, pick a spool state (or press **Loaded onto a spool**): it moves to a spool slot unless its rack holds both.
 - **Do I have enough.** Spools are matched on filament type and tag colour. The emptiest spool that still covers the job is offered first so part-used spools get finished. If no loaded spool is enough it says whether a refill is, or whether only the combined stock is.
 
-- **Check a model.** Paste a MakerWorld model link on **Check a Model**. The server reads the model's print profiles, adds up the grams of each filament across the selected ones, and matches each against stock of the same material by colour nearness (the designer's slicer colours are rarely an exact Bambu colour, so check the swatches). Whatever is missing or short goes into a list to order. If the linked profile is one part of a set ("1/2 …", "2/2 …"), the other parts for the same printer are selected with it. When the model has a ready-to-build kit, its filament list names the exact store filaments (for example "PLA Matte, Matte Terracotta (11203)", code `A01-R2`). That code is the variant id on a spool's tag, so stock is matched by code first, with near colours offered as substitutes, and the order list uses the real names with store links. The kit gives no amounts, so each kit filament is tied to a sliced colour to get its grams: by tag colour when you own one, otherwise by the colour words in its name. Rolls on the Purchases page that are bought but not scanned in yet count as well: a kit filament with the same code already on order is shown as "On order" and left off the list to buy. This uses the JSON endpoint MakerWorld's own pages call, which is not a documented API and may change or start refusing requests.
+- **Check a model.** Paste a MakerWorld model link on **Check a Model**. The server reads the model's print profiles, adds up the grams of each filament across the selected ones, and matches each against stock of the same material by colour nearness (the designer's slicer colours are rarely an exact Bambu colour, so check the swatches). Whatever is missing or short goes into a list to order. If the linked profile is one part of a set ("1/2 …", "2/2 …"), the other parts for the same printer are selected with it. When the model has a ready-to-build kit, its filament list names the exact store filaments (for example "PLA Matte, Matte Terracotta (11203)", code `A01-R2`). That code is the variant id on a spool's tag, so stock is matched by code first, with near colours offered as substitutes, and the order list uses the real names with store links. The kit gives no amounts, so each kit filament is tied to a sliced colour to get its grams: by tag colour when you own one, otherwise by the colour words in its name. Rolls on the Purchases page that are bought but not scanned in yet count as well: a kit filament with the same code already on order is shown as "On order" and left off the list to buy. This uses the JSON endpoint MakerWorld's own pages call, which is not a documented API and may change or start refusing requests. **Match stock by** sets how strict that is: *Exact filament* counts only the filament the model names (for a colour with no named filament, only a close colour) and lists near misses as possible substitutes; *Close colour* also counts a similar colour of the same material and leaves it off the order list. Where the roll a filament would come from has a known price, in stock or on order, the page shows what that filament costs for the print and a total.
 
-- **Purchases and cost.** On **Purchases**, upload a Bambu Lab invoice PDF (or paste invoice text, or type the lines in). The server reads the filament lines for you to check, then saves them as an order. Rolls you have bought but not scanned yet sit in a "waiting to be scanned" list. When a new spool is scanned, the oldest waiting roll with the same tag code (the start of the store SKU, like `A00-K0`) comes off the list and the spool takes its cost; if the invoice says "Refill", that also settles the spool-or-refill question. Each spool then shows what it cost and the value of the filament left on it. A waiting roll that the reader cannot see through its wrapping (the metallised bags on PLA-CF, for one) can be put in a rack with **Place**: it joins the inventory as unopened and full, marked "not scanned", and the first scan of its tag later takes over that record, keeping its slot and cost. The uploaded PDF is kept in the data volume and linked from its order. A roll's cost is what was paid for it: the line's subtotal after discount plus its tax, divided by the quantity. Lines that are not filament (kits, empty spools) are left out and listed, and a warning appears if the lines do not add up to the invoice total. The reader is tested against one real Bambu Lab US invoice; check the lines it finds, especially for other regions.
+- **Purchases and cost.** On **Purchases**, upload a Bambu Lab invoice PDF (or paste invoice text, or type the lines in). The server reads the filament lines for you to check, then saves them as an order. Rolls you have bought but not scanned yet sit in a "waiting to be scanned" list. When a new spool is scanned, the oldest waiting roll with the same tag code (the start of the store SKU, like `A00-K0`) comes off the list and the spool takes its cost; if the invoice says "Refill", that also settles the spool-or-refill question. Each spool then shows what it cost and the value of the filament left on it. **Packs and mystery boxes.** An invoice line that names no single filament (a multi-roll starter pack, a mystery box) becomes a box. A pack's roll count comes from its SKU; a mystery box's is unknown until you enter it or press **Box is empty**. What a box holds is read from the filament types in its name and variant ("Inc. Beginner PETG" holds PETG). While the station is in Receiving shipment mode, a new roll that no order names goes to the oldest open box that holds its material, and the box's price, less any amount you mark as not filament, is shared equally among its rolls. Rolls in a box do not count as incoming on Check a Model, since nobody knows what they are until scanned.
+
+A waiting roll that the reader cannot see through its wrapping (the metallised bags on PLA-CF, for one) can be put in a rack with **Place**: it joins the inventory as unopened and full, marked "not scanned", and the first scan of its tag later takes over that record, keeping its slot and cost. The uploaded PDF is kept in the data volume and linked from its order. A roll's cost is what was paid for it: the line's subtotal after discount plus its tax, divided by the quantity. Lines that are not filament (kits, empty spools) are left out and listed, and a warning appears if the lines do not add up to the invoice total. The reader is tested against one real Bambu Lab US invoice; check the lines it finds, especially for other regions.
 
 Colour names are a rough guess from the tag's RGB value (the tag has no name). Edit them in the detail view.
+
+## Keeping stock
+
+- **To Order.** Set how much of each filament to keep on hand. The page lists every filament below its minimum and how many 1 kg rolls would cover the gap, after counting rolls already waiting on the Purchases page.
+- **Usage.** Each month's use by filament, in grams and cost: the drop between one weighing of a roll and its next. It starts from the first weighing made with version 0.9.
+- **Drying.** A roll's detail view shows the drying temperature and time from its tag and has a **Dried today** button. An open roll of a moisture-sensitive material (PETG, TPU, nylon, PC, ABS, ASA, PVA) is flagged as needing drying 30 days after it was opened or last dried; the limit is in Settings.
+- **Backup.** Settings has a button to download the database. A copy is also written once a day to `backups/` in the data volume, and the last seven are kept. Invoice PDFs are in `invoices/` beside it.
+
+### Printer link
+
+Under **Settings → Printer link**, enter the printer's IP address, serial number and LAN access code. The server then listens to the printer's own status feed on the local network (MQTT over TLS on port 8883, read only) and, when a tagged roll appears in an AMS slot, marks it as in the printer with the slot it is in; when it disappears, the mark is removed and the roll has no location until it is next scanned. It acts only on changes, because a printer keeps showing a slot's last roll after it is pulled out, so a roll scanned back at the station stays on its rack.
+
+A loaded roll the inventory does not have is listed with what the printer knows about it and an **Add to inventory** button. The roll is added as in the printer, with its filament details from the printer and its cost if it matches a purchase that was waiting; it has no weight until it is next weighed at the station.
+
+Some printers keep their own running count of the grams left in each slot. The H3C does: on the tray for a roll fed through its filament unit, and in a list called `vir_slot` for a roll sitting in the unit but threaded straight to its nozzle like an external spool. On those, a print is charged by how far each slot's count fell between its start and its end, which covers purging and stopped prints. The printer starts the count at a full roll every time a roll is loaded, part-used or not, so the count itself is never taken as what is left: each drop is charged to the roll by the id on its tag, and the roll's own running total, from its last weighing, is what the **Printer** page and the inventory show. Otherwise, when a print started from MakerWorld ends, the link looks up the grams MakerWorld lists for each filament of that profile's plate and takes them off the rolls that fed it. This is an estimate, the designer's slice and not what this printer measured: the roll's remaining weight shows with a ≈ until it is next weighed, which replaces the estimate. A roll that has never been weighed is taken to have started full. The prints are listed on **Usage**.
+
+The **Printer** page shows what the printer is doing, refreshed every few seconds: the job and how far along it is, temperatures, the slot feeding the nozzle, what is loaded, the humidity of the filament unit and any fault codes. With **LAN Only Liveview** switched on in the printer's settings it shows the chamber camera as well, a few pictures a second: the server converts the printer's video stream with ffmpeg (in the Docker image) while the page is open and stops shortly after it is closed.
+
+For a print sent from a computer, or for your own slice's figures in place of the designer's, upload the print's sliced file on **Usage**: in Bambu Studio slice the plate, then choose **Export plate sliced file** from the arrow beside **Print plate**. The server keeps only the grams per filament from it. A print the printer reports under the same name is charged from the file each time it is printed, ahead of MakerWorld's figures; a print that ended with no figures stays listed until its file is uploaded, there or on the print's own row. **Record a print** counts an uploaded file by hand with the rolls you pick, for a print the link did not see, and **Remove** takes a print back off the rolls.
+
+This follows the layout Bambu Lab printers have used so far. It has been tried against an H3C with its built-in nine-slot AMS and no other model, and others may report their AMS differently; if the slots on the Settings page look wrong, the **Raw report** link there shows what the printer sent. Rolls without a Bambu tag are not seen.
 
 ## Build the station
 
@@ -72,7 +97,8 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
 | PN532 NFC module | Set its mode switches to I2C |
 | HX711 amplifier + 5 kg bar load cell | 1 g resolution is plenty |
 | 2" ST7789 SPI display, 240×320 | |
-| EC11 rotary encoder with push switch, and a knob | Picks the roll state; also zeroes and calibrates the scale |
+| EC11 rotary encoder with push switch, and a knob | Picks the mode and the roll state; also zeroes and calibrates the scale |
+| Passive piezo buzzer (optional) | Beeps on a read, a result and an error |
 
 ### Wiring
 
@@ -86,6 +112,7 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
 | Display SCL (clock) / SDA (data) | 12 / 11 |
 | Display CS / DC / RST / BL | 10 / 13 / 14 / 21 |
 | Rotary encoder CLK / DT / SW (common pins to GND) | 16 / 17 / 15 |
+| Piezo buzzer + (other leg to GND) | 18 |
 
 The encoder is wired as a bare 5-pin EC11: the three pins on one side are A, C (common) and B, and the two on the other side are the push switch. C and one switch pin go to GND; no resistors are needed because the firmware enables the ESP32's pull-ups. If turning the knob moves the list the wrong way, swap A and B. If yours is instead a 5-pin breakout board labelled CLK, DT, SW, + and GND, wire CLK to 16, DT to 17, SW to 15, + to 3V3 and GND to GND.
 
@@ -95,7 +122,9 @@ The tags sit inside the spool's side walls near the hub. Mount the PN532 flat un
 
 ### Enclosure
 
-`enclosure/station.scad` is a parametric OpenSCAD design with four parts: a base tray, a round weighing platform, a spacer for the load cell, and a sloped front cover holding the display and the rotary encoder (7 mm hole). Set `part` at the top of the file to export each one. The base is 170 × 240 mm.
+`enclosure/station.scad` is a parametric OpenSCAD design with four parts: a base tray, a round weighing platform, a spacer for the load cell, and a sloped front cover holding the display and the rotary encoder (7 mm hole). Set `part` at the top of the file to export each one.
+
+The ESP32-S3 sits on its 44-pin expansion board (the 83 × 83 mm "1 into 2" breakout with a DC jack sold in kits with the dev board), which is too large to go under the platform. It has its own open tray on the right of the base and screws to four posts with M3 screws; the 2.9 mm holes let the screws cut their own thread. The posts are 76.2 mm apart each way, the figure most sellers give (one lists 76 × 76.5 mm), so measure your board and set `exp_pitch_x` and `exp_pitch_y` first. With the tray the base is 262 × 240 mm. Set `exp_board = false` for a bare dev board in a cradle under the platform, which makes the base 170 × 240 mm.
 
 ![Assembly with a spool outline](enclosure/assembly.png)
 
@@ -119,7 +148,23 @@ Needs [PlatformIO](https://platformio.org/install/cli).
 
 ### Calibrate the scale
 
-With nothing on the platform, hold the knob in for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. A short press zeroes the scale.
+With nothing on the platform, hold the knob in for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. Between rolls the station also re-zeroes itself: with nothing on the platform, a steady reading within 25 g of zero for 20 seconds is taken to be drift and zeroed out, so do not leave small objects on it. A short press zeroes the scale.
+
+## Kiosk screen
+
+`http://<server>:8080/kiosk.html` is a full-screen page for a monitor beside the station, such as a Raspberry Pi with a small display. After each scan it shows the roll, what is left on it and where it goes in large type, with buttons for the roll's state, **Take to the printer**, **Dried today** and **Archive**. Between scans it shows what is waiting to be scanned, in the printer, due for ordering and due for drying.
+
+`kiosk-image/build.sh http://<server>:8080/kiosk.html` builds an SD card image for a Raspberry Pi 4 that boots straight into that page: Raspberry Pi OS Lite with no desktop, and Chromium full-screen under `cage`. It needs Linux with sudo and Docker (used to run the ARM setup under emulation). Write the resulting `.img.xz` to a card of 8 GB or more. The card's `bootfs` partition holds a `kiosk.txt` for the page address, Wi-Fi, screen rotation, time zone and an SSH key; it is applied at every boot. The `kiosk` user has no password, so remote login works only with that key. The image has not been tested on a Pi yet.
+
+The three buttons along the top set the station's mode (normal, receiving a shipment, taking out) from the screen. That mode applies whenever the station's own knob is on normal, and falls back to normal after 15 minutes without a scan.
+
+On a Raspberry Pi running Raspberry Pi OS with the desktop, start it full screen with:
+
+```sh
+chromium --kiosk --noerrdialogs --disable-infobars http://<server>:8080/kiosk.html
+```
+
+(the command is `chromium-browser` on older releases). To have it come up at boot, add that line to the desktop's autostart file; which file that is depends on the release, so check the Raspberry Pi documentation for yours. The page needs nothing from the Pi but a browser, and the ESP32 station can take its power from one of the Pi's USB ports.
 
 ## Station API
 
@@ -130,7 +175,7 @@ Authorization: Bearer <STATION_TOKEN>        (only if the server has one)
 {"blocks": "<hex of tag blocks 0-19>", "weight_g": 1249.5}
 ```
 
-`weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; `"mode": "receive"` says the station is receiving a shipment; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
+`weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; `"mode"` is `"receive"` while the station is receiving a shipment and `"checkout"` while rolls are being taken out; `"archive": true` retires the roll if it is empty; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
 
 ## Tests
 
