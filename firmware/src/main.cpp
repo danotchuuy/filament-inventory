@@ -255,7 +255,26 @@ static void drawResult(JsonDocument &doc) {
 // ---------- tag reading ----------
 
 static void hmacSha256(const uint8_t *key, size_t keyLen, const uint8_t *in, size_t inLen, uint8_t out[32]) {
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, keyLen, in, inLen, out);
+  // HMAC built from plain SHA-256: newer mbedTLS no longer offers its HMAC
+  // calls to applications.
+  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  uint8_t k[64] = {0}, pad[64], inner[32];
+  if (keyLen > sizeof(k)) mbedtls_md(info, key, keyLen, k);
+  else memcpy(k, key, keyLen);
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  mbedtls_md_setup(&ctx, info, 0);
+  for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x36;
+  mbedtls_md_starts(&ctx);
+  mbedtls_md_update(&ctx, pad, sizeof(pad));
+  mbedtls_md_update(&ctx, in, inLen);
+  mbedtls_md_finish(&ctx, inner);
+  for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x5c;
+  mbedtls_md_starts(&ctx);
+  mbedtls_md_update(&ctx, pad, sizeof(pad));
+  mbedtls_md_update(&ctx, inner, sizeof(inner));
+  mbedtls_md_finish(&ctx, out);
+  mbedtls_md_free(&ctx);
 }
 
 // HKDF-SHA256 with the tag UID as input keying material, as documented by
@@ -378,6 +397,11 @@ static void ensureWifi() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   uint32_t start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) delay(200);
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("wifi: connected to %s as %s, %d dBm\n", WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  } else {
+    Serial.printf("wifi: not connected to %s, status %d\n", WIFI_SSID, (int)WiFi.status());
+  }
 }
 
 // Sends a scan. stateId >= 0 re-sends the same placement with the state the
@@ -514,6 +538,7 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   ensureWifi();
+  Serial.printf("start: reader %s, scale %s\n", nfcOk ? "found" : "not found", scale.is_ready() ? "answering" : "silent");
   if (!nfcOk) {
     message("Reader", ST77XX_RED, "PN532 not found", "Check wiring and its I2C switches");
     delay(5000);

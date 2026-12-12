@@ -148,6 +148,8 @@ pio run -t upload
 
 Needs [PlatformIO](https://platformio.org/install/cli).
 
+The station reports its start-up over the board's own USB port at 115200 baud: whether it joined the WiFi and with what address, and whether the reader and scale answered. If the board sits in download mode after flashing through that port ("waiting for download"), press its reset button or unplug it and plug it back in.
+
 ### Calibrate the scale
 
 With nothing on the platform, hold the knob in for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. Between rolls the station also re-zeroes itself: with nothing on the platform, a steady reading within 25 g of zero for 20 seconds is taken to be drift and zeroed out, so do not leave small objects on it. A short press zeroes the scale.
