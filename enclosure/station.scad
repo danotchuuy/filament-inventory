@@ -91,12 +91,16 @@ lip_h = 4;
 disp_x = -22;        // display centre across the cover
 disp_pcb_w = 58;
 disp_pcb_h = 35;
-disp_win_w = 41.8;   // visible area plus margin
-disp_win_h = 31.6;
+disp_win_w = 43.8;   // visible area (40.8 x 30.6) plus 1.5 mm all round
+disp_win_h = 33.6;
 disp_win_dx = 0;     // window offset from the board centre
 disp_win_dy = 0;
-disp_header_side = 1; // 1: header pins on the +x short edge, -1: on -x
-frame_h = 5;
+// The board screws to four standoffs behind the window with M2 x 3 screws.
+disp_hole_px = 53;   // mounting holes, centre to centre along the board. MEASURE.
+disp_hole_py = 30;   // and across it. MEASURE.
+disp_hole_d = 1.9;   // an M2 screw cuts its own thread in this
+disp_post_d = 5;
+disp_post_h = 4;     // board face to the inside of the cover: the panel's thickness
 knob_d = 7.2;        // hole for the rotary encoder's threaded bushing (EC11); 0 for none
 knob_x = 48;
 notch_x = -55;       // wire pass between the bays
@@ -263,10 +267,13 @@ module cover_cavity() {
 }
 module on_slope(x) { translate([x, slope_ym, slope_zm]) rotate([slope_a, 0, 0]) children(); }
 
+module disp_holes() {
+  for (sx = [-1, 1], sy = [-1, 1]) on_slope(disp_x) translate([sx * disp_hole_px / 2, sy * disp_hole_py / 2, 0]) children();
+}
+
 module cover() {
   lip_w = zone - 2 * wall - 2 * fit;
   lip_d = bay_in_d - 2 * fit;
-  pw = disp_pcb_w + 0.4; ph = disp_pcb_h + 0.4; ft = 1.6;
   difference() {
     union() {
       difference() { cover_outer(); cover_cavity(); }
@@ -281,16 +288,14 @@ module cover() {
           translate([0, bay_in_yc, bay_wall_h - lip_h]) linear_extrude(lip_h + 0.01) rr2(lip_w, lip_d, r_in);
         }
       }
-      // three-sided frame that locates the display board behind its window
+      // standoffs the display board screws to
       intersection() {
-        on_slope(disp_x) translate([0, 0, -cover_t - frame_h]) difference() {
-          translate([-pw / 2 - ft, -ph / 2 - ft, 0]) cube([pw + 2 * ft, ph + 2 * ft, frame_h + 0.5]);
-          translate([-pw / 2, -ph / 2, -1]) cube([pw, ph, frame_h + 3]);
-          translate([disp_header_side > 0 ? pw / 2 - 1 : -pw / 2 - ft - 1, -ph / 2, -1]) cube([ft + 2, ph, frame_h + 3]);
-        }
+        disp_holes() translate([0, 0, -cover_t - disp_post_h]) cylinder(d = disp_post_d, h = disp_post_h + 0.5);
         cover_outer();
       }
     }
+    // screw holes, stopping short of the outside face
+    disp_holes() translate([0, 0, -cover_t - disp_post_h - 1]) cylinder(d = disp_hole_d, h = disp_post_h + cover_t);
     on_slope(disp_x) translate([disp_win_dx, disp_win_dy, 0]) cube([disp_win_w, disp_win_h, 4 * cover_t], center = true);
     if (knob_d > 0) on_slope(knob_x) cylinder(d = knob_d, h = 30, center = true);
     // wire pass, matching the notch in the divider
