@@ -23,6 +23,9 @@ touch /etc/cloud/cloud-init.disabled
 systemctl disable ssh.service 2>/dev/null || true
 systemctl set-default multi-user.target
 systemctl enable kiosk-config.service
+# Raspberry Pi OS Lite leaves the screen's login off until first-boot setup
+# has run; the kiosk starts from it.
+systemctl enable getty@tty1.service
 
 echo filament-kiosk > /etc/hostname
 sed -i 's/raspberrypi/filament-kiosk/g' /etc/hosts
