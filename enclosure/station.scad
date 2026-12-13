@@ -52,9 +52,10 @@ reader_t = 1.8;    // pocket depth (board thickness)
 reader_gap = 4;    // board top to platform underside; clears the screw heads
 reader_ledge = 2;  // lip the board rests on
 reader_slot = 16;  // opening for the header and wires, on the +x side
-// The board's two mounting holes, measured from the board's centre, as seen
-// from above with the header on the right. MEASURE YOUR BOARD. [] for none.
-reader_holes = [[-17.8, 16.7], [17.8, -16.7]];
+// The board's two 3 mm mounting holes, measured from the board's centre, seen
+// from above with the parts side up and the 4-pin I2C header on the right
+// (+x). They sit in opposite corners, 25.2 x 27.8 mm apart. [] for none.
+reader_holes = [[13.9, -12.6], [-13.9, 12.6]];
 reader_hole_d = 2.9; // an M3 screw cuts its own thread in this
 reader_post_d = 7;
 
