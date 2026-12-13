@@ -89,8 +89,8 @@ exp_port_z = 28;    // top of that opening
 /* [HX711 board] */
 hx_w = 34;
 hx_d = 21;
-hx_x = -58;
-hx_y = 60;
+hx_x = 63;         // front right corner, beside the wire pass to the front bay
+hx_y = -70;
 
 /* [Cover and display: 2" ST7789 module, landscape] */
 cover_t = 2;
