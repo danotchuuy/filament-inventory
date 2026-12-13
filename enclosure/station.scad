@@ -89,8 +89,10 @@ exp_port_z = 28;    // top of that opening
 /* [HX711 board] */
 hx_w = 34;
 hx_d = 21;
-hx_x = 63;         // front right corner, beside the wire pass to the front bay
-hx_y = -70;
+// With the expansion board in the front bay the amplifier sits there too, at
+// the back left, beside a second wire pass that lets the load cell's leads in.
+hx_x = exp_board ? -28 : -58;
+hx_y = exp_board ? -zone / 2 - wall - 3 - 1.6 - (hx_d + 0.6) / 2 : 60;
 
 /* [Cover and display: 2" ST7789 module, landscape] */
 cover_t = 2;
@@ -122,6 +124,7 @@ knob_x = exp_board ? -45 : 48; // with the board in the bay the knob sits in fro
 knob_dy = exp_board ? -28 : 0;
 notch_x = 55;        // wire pass between the bays, on the right
 notch_w = 16;
+notch2_x = exp_board ? -55 : 0; // second wire pass, on the left, for the load cell; 0 for none
 
 $fn = 64;
 
@@ -209,8 +212,9 @@ module base() {
     }
     // front bay walls are low; the cover stands on them
     translate([-zone, yf - 1, bay_wall_h]) cube([2 * zone, bay_d - wall / 2 + 1, 100]);
-    // wire pass through the divider
-    translate([notch_x - notch_w / 2, y_div - wall, floor_t + 4]) cube([notch_w, 2 * wall, 100]);
+    // wire passes through the divider
+    for (nx = notch2_x != 0 ? [notch_x, notch2_x] : [notch_x])
+      translate([nx - notch_w / 2, y_div - wall, floor_t + 4]) cube([notch_w, 2 * wall, 100]);
     // load cell bolts, from underneath
     lc_holes_at(-lc_len / 2, 1) translate([0, 0, -1]) {
       cylinder(d = lc_bolt_d, h = z_bar0 + 2);
@@ -309,8 +313,9 @@ module cover() {
     if (knob_d > 0) on_slope(knob_x, knob_dy) cylinder(d = knob_d, h = 30, center = true);
     // open-bottomed slot in the right side for the USB and power leads
     if (exp_board) translate([zone / 2 - 12, exp_y - exp_port_w / 2, -1]) cube([13, exp_port_w, exp_port_z + 1]);
-    // wire pass, matching the notch in the divider
-    translate([notch_x - notch_w / 2, yb - 7, bay_wall_h - lip_h - 1]) cube([notch_w, 8, lip_h + 13]);
+    // wire passes, matching the notches in the divider
+    for (nx = notch2_x != 0 ? [notch_x, notch2_x] : [notch_x])
+      translate([nx - notch_w / 2, yb - 7, bay_wall_h - lip_h - 1]) cube([notch_w, 8, lip_h + 13]);
   }
 }
 
