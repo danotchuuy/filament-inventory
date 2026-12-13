@@ -13,6 +13,11 @@ wifi_country=
 # Turn the picture: 0, 90, 180 or 270.
 rotate=0
 
+# Minutes without a touch before the screen goes dark; a touch wakes it.
+# 0 keeps it on. Works with displays that have a backlight control, such as
+# the official touch display; an HDMI monitor stays on.
+screen_off=10
+
 # Time zone for the clock, such as America/Chicago. Blank leaves it at UTC.
 timezone=
 
