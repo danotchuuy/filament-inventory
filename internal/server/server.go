@@ -37,6 +37,7 @@ type Server struct {
 	printer *printerLink
 	camera  cameraFeed
 	mode    stationMode // chosen on the kiosk
+	scale   stationScale
 }
 
 func New(store *Store, stationToken, version string) *Server {
@@ -52,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("POST /api/station/scan", s.handleStationScan)
 	mux.HandleFunc("GET /api/station/last", s.handleLast)
+	mux.HandleFunc("POST /api/station/weight", s.handleStationWeight)
 	mux.HandleFunc("GET /api/station/kiosk", s.handleKiosk)
 	mux.HandleFunc("PUT /api/station/mode", s.handleSetMode)
 	mux.HandleFunc("POST /api/sim/scan", s.handleSimScan)
@@ -364,13 +366,23 @@ func (s *Server) writeScan(w http.ResponseWriter, res *ScanResult, err error) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// fromStation checks the station's token, if one is set, and answers the
+// request itself when it is wrong.
+func (s *Server) fromStation(w http.ResponseWriter, r *http.Request) bool {
+	if s.token == "" {
+		return true
+	}
+	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+		fail(w, http.StatusUnauthorized, "bad station token")
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
-	if s.token != "" {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
-			fail(w, http.StatusUnauthorized, "bad station token")
-			return
-		}
+	if !s.fromStation(w, r) {
+		return
 	}
 	var req struct {
 		Blocks  string   `json:"blocks"`   // hex of the tag's blocks from block 0

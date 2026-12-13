@@ -187,6 +187,14 @@ Authorization: Bearer <STATION_TOKEN>        (only if the server has one)
 
 `weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; `"mode"` is `"receive"` while the station is receiving a shipment and `"checkout"` while rolls are being taken out; `"archive": true` retires the roll if it is empty; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
 
+```
+POST /api/station/weight
+
+{"weight_g": 1249.5}
+```
+
+The station sends what is on its scale whenever the reading changes by a gram, and every five seconds besides. The kiosk page shows it in its top bar; the server forgets it 15 seconds after the last report. The station's own screen shows the same reading: large when idle, and in the corner of a scan result.
+
 ## Tests
 
 ```sh

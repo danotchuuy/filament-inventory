@@ -150,10 +150,30 @@ static void message(const char *title, uint16_t color, const String &l1, const S
   idleDirty = true;
 }
 
+// The scale's reading, kept current in a corner of a scan result.
+static long liveShown = LONG_MIN;
+static void drawLiveWeight(float grams) {
+  long g = lroundf(grams);
+  if (g == liveShown) return;
+  liveShown = g;
+  tft.fillRect(232, 62, 88, 34, BG);
+  tft.setTextColor(DIM);
+  tft.setTextSize(1);
+  tft.setCursor(232, 64);
+  tft.print("ON THE SCALE");
+  tft.setTextColor(FG);
+  tft.setTextSize(2);
+  tft.setCursor(232, 78);
+  tft.printf("%ld g", g);
+}
+
 static void drawIdle(float grams) {
   // A result stays up for a minute after the spool is lifted, so it can be
   // read on the way to the rack.
-  if (showingResult && millis() - resultAt < 60000) return;
+  if (showingResult && millis() - resultAt < 60000) {
+    drawLiveWeight(grams);
+    return;
+  }
   showingResult = false;
   if (WiFi.status() != WL_CONNECTED) led(10, 0, 0);
   else if (mode == MODE_RECEIVE) led(8, 0, 10);
@@ -294,6 +314,8 @@ static void drawResult(JsonDocument &doc) {
   showingResult = true;
   idleDirty = true;
   resultAt = millis();
+  liveShown = LONG_MIN;
+  drawLiveWeight(lastGrams);
 }
 
 // ---------- tag reading ----------
@@ -358,9 +380,36 @@ static bool readTag(uint8_t *uid, uint8_t uidLen, uint8_t *dump) {
 
 // ---------- scale ----------
 
+static bool scaleAnswers = false; // the amplifier gave a reading last time
 static float readGrams(uint8_t samples = 3) {
-  if (!scale.wait_ready_timeout(500)) return 0;
+  scaleAnswers = scale.wait_ready_timeout(500);
+  if (!scaleAnswers) return 0;
   return scale.get_units(samples);
+}
+
+// Tells the server what is on the platform, for the kiosk: at once when the
+// reading changes by a gram, though no more than once a second, and every
+// five seconds besides so the server knows the reading is current.
+static void reportWeight(float grams) {
+  static long sent = LONG_MIN;
+  static uint32_t sentAt = 0, quietUntil = 0;
+  if (!scaleAnswers || WiFi.status() != WL_CONNECTED) return;
+  uint32_t now = millis();
+  long g = lroundf(grams);
+  if ((int32_t)(now - quietUntil) < 0) return;
+  if (sent != LONG_MIN && now - sentAt < (g != sent ? 1000UL : 5000UL)) return;
+  HTTPClient http;
+  http.setConnectTimeout(1000);
+  http.setTimeout(1500);
+  http.begin(String(SERVER_URL) + "/api/station/weight");
+  http.addHeader("Content-Type", "application/json");
+  if (strlen(STATION_TOKEN) > 0) http.addHeader("Authorization", String("Bearer ") + STATION_TOKEN);
+  int code = http.POST(String("{\"weight_g\":") + g + "}");
+  http.end();
+  sent = g;
+  sentAt = millis();
+  // a server that is away or too old to take readings is left alone for a while
+  if (code != 200) quietUntil = sentAt + 30000;
 }
 
 // Waits for the reading to settle (four in a row within 3 g) or 5 s.
@@ -625,6 +674,7 @@ void loop() {
     float g = readGrams(1);
     autoZero(g);
     drawIdle(g);
+    reportWeight(g);
     return;
   }
 
@@ -683,7 +733,10 @@ void loop() {
       encoderDelta();
       misses = 0;
     }
-    delay(100);
+    float g = readGrams(1);
+    drawLiveWeight(g);
+    reportWeight(g);
+    delay(50);
   }
   resultAt = millis();
 }

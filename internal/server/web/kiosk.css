@@ -12,6 +12,8 @@ header { display: flex; justify-content: space-between; align-items: center; gap
   background: var(--panel); border-bottom: 1px solid var(--line); }
 #modes { display: flex; gap: .4em; }
 #status { display: flex; align-items: center; gap: .4em; color: var(--muted); white-space: nowrap; }
+#scale { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; margin-right: .5em; }
+#scale .lbl { color: var(--muted); font-weight: 400; }
 #dot { width: .7em; height: .7em; border-radius: 50%; background: var(--ok); }
 #dot.down { background: var(--bad); }
 button { font: inherit; color: var(--text); background: var(--panel); border: 2px solid var(--line);

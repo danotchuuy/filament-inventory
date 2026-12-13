@@ -918,3 +918,20 @@ SKU: B-KC010
 		t.Errorf("gift: %+v", gift)
 	}
 }
+
+func TestStationWeight(t *testing.T) {
+	c := newClient(t)
+	var k Kiosk
+	if code := c.do("GET", "/api/station/kiosk", nil, &k); code != 200 || k.ScaleG != nil {
+		t.Fatalf("before any reading: %d %v", code, k.ScaleG)
+	}
+	if code := c.do("POST", "/api/station/weight", map[string]any{"weight_g": 1249.6}, nil); code != 200 {
+		t.Fatalf("report: %d", code)
+	}
+	if code := c.do("GET", "/api/station/kiosk", nil, &k); code != 200 || k.ScaleG == nil || *k.ScaleG != 1250 {
+		t.Fatalf("after a reading: %d %v", code, k.ScaleG)
+	}
+	if code := c.do("POST", "/api/station/weight", map[string]any{}, nil); code != 400 {
+		t.Errorf("no weight: %d", code)
+	}
+}

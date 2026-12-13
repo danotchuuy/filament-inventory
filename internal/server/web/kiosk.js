@@ -99,11 +99,17 @@ async function act(fn) {
 
 async function poll() {
   try {
-    data = await api('GET', 'station/kiosk');
+    const d = await api('GET', 'station/kiosk');
+    // The scale reading changes all the time: it is drawn apart from the
+    // rest, so that a new reading does not rebuild the page under a finger.
+    $('#scale').innerHTML = d.scale_g == null ? '' : `<span class="lbl">On the scale</span> ${Number(d.scale_g)} g`;
+    delete d.scale_g;
+    data = d;
     $('#dot').className = '';
     render();
   } catch (e) {
     $('#dot').className = 'down';
+    $('#scale').textContent = '';
   }
 }
 

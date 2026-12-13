@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -49,9 +50,56 @@ func (m *stationMode) effective(fromStation string) string {
 	return mode
 }
 
+// stationScale is the station's latest reading of its scale, which it sends
+// whenever the weight changes and every few seconds besides. It is kept in
+// memory only and counts as unknown once the station has gone quiet.
+type stationScale struct {
+	mu sync.Mutex
+	g  int
+	at time.Time
+}
+
+const scaleTimeout = 15 * time.Second
+
+func (c *stationScale) set(g int) {
+	c.mu.Lock()
+	c.g, c.at = g, time.Now()
+	c.mu.Unlock()
+}
+
+func (c *stationScale) get() *int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() || time.Since(c.at) > scaleTimeout {
+		return nil
+	}
+	g := c.g
+	return &g
+}
+
+func (s *Server) handleStationWeight(w http.ResponseWriter, r *http.Request) {
+	if !s.fromStation(w, r) {
+		return
+	}
+	var req struct {
+		WeightG *float64 `json:"weight_g"` // what is on the platform now, in grams
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.WeightG == nil || *req.WeightG < -20000 || *req.WeightG > 20000 {
+		fail(w, http.StatusBadRequest, "weight_g is missing or out of range")
+		return
+	}
+	g := int(math.Round(*req.WeightG))
+	s.scale.set(g)
+	writeJSON(w, http.StatusOK, map[string]int{"weight_g": g})
+}
+
 type Kiosk struct {
 	Scan        *ScanResult `json:"scan"` // the last scan, with the roll as it is now; null before the first
 	Mode        string      `json:"mode"`
+	ScaleG      *int        `json:"scale_g"` // what is on the station's scale now; null when the station is not reporting
 	States      []State     `json:"states"`
 	Waiting     int         `json:"waiting"`      // rolls on order, not yet scanned
 	OpenBoxes   int         `json:"open_boxes"`   // packs and mystery boxes still being unpacked
@@ -62,7 +110,7 @@ type Kiosk struct {
 }
 
 func (s *Server) handleKiosk(w http.ResponseWriter, r *http.Request) {
-	k := Kiosk{Mode: s.mode.get()}
+	k := Kiosk{Mode: s.mode.get(), ScaleG: s.scale.get()}
 	s.mu.Lock()
 	if s.last != nil {
 		scan := *s.last
