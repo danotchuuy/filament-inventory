@@ -18,8 +18,8 @@
 // ---- Pins (ESP32-S3-DevKitC-1) ----
 #define PIN_I2C_SDA 8 // PN532 SDA
 #define PIN_I2C_SCL 9 // PN532 SCL
-#define PIN_PN532_IRQ 6
-#define PIN_PN532_RST 7
+#define PIN_PN532_IRQ 6 // not read; the wire is optional
+#define PIN_PN532_RST 7 // pulsed at start-up; the wire is optional
 
 #define PIN_HX711_DOUT 4
 #define PIN_HX711_SCK 5
@@ -29,7 +29,7 @@
 #define PIN_TFT_CS 10
 #define PIN_TFT_DC 13
 #define PIN_TFT_RST 14
-#define PIN_TFT_BL 21
+#define PIN_TFT_BL -1 // backlight pin, for displays that have one (try 21)
 // Which way up the picture is. 3: the display's header is on the left as you
 // read it (how the enclosure's cover holds it); 1: on the right.
 #define TFT_ROTATION 3

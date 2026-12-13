@@ -94,9 +94,9 @@ This follows the layout Bambu Lab printers have used so far. It has been tried a
 | Part | Notes |
 | --- | --- |
 | ESP32-S3-DevKitC-1 | Any ESP32 works if you change the pins in `config.h` |
-| PN532 NFC module | Set its mode switches to I2C |
+| PN532 NFC module | Set its mode switches to I2C: 1 on, 2 off |
 | HX711 amplifier + 5 kg bar load cell | 1 g resolution is plenty |
-| 2" ST7789 SPI display, 240×320 | |
+| 2" ST7789 SPI display, 240×320 | The enclosure fits the GMT020-02 board |
 | EC11 rotary encoder with push switch, and a knob | Picks the mode and the roll state; also zeroes and calibrates the scale |
 | Passive piezo buzzer (optional) | Beeps on a read, a result and an error |
 
@@ -107,16 +107,19 @@ This follows the layout Bambu Lab printers have used so far. It has been tried a
 | Signal | ESP32-S3 pin |
 | --- | --- |
 | PN532 SDA / SCL | 8 / 9 |
-| PN532 IRQ / RSTO (reset) | 6 / 7 |
 | HX711 DOUT / SCK | 4 / 5 |
 | Display SCL (clock) / SDA (data) | 12 / 11 |
-| Display CS / DC / RST / BL | 10 / 13 / 14 / 21 |
+| Display CS / DC / RST | 10 / 13 / 14 |
 | Rotary encoder CLK / DT / SW (common pins to GND) | 16 / 17 / 15 |
 | Piezo buzzer + (other leg to GND) | 18 |
 
 The encoder is wired as a bare 5-pin EC11: the three pins on one side are A, C (common) and B, and the two on the other side are the push switch. C and one switch pin go to GND; no resistors are needed because the firmware enables the ESP32's pull-ups. If turning the knob moves the list the wrong way, swap A and B. If yours is instead a 5-pin breakout board labelled CLK, DT, SW, + and GND, wire CLK to 16, DT to 17, SW to 15, + to 3V3 and GND to GND.
 
 Power everything from 3V3 and GND. All pins are set in `firmware/include/config.h`.
+
+The reader needs only the four wires of its I2C header. Its IRQ and RSTO pins can stay unconnected: the firmware pulses GPIO 7 as a reset at start-up if you do wire RSTO there, and never reads IRQ. The GMT020-02 display has no backlight pin, since its backlight is always on; for a display that has one (BL or LED), wire it to GPIO 21 and set `PIN_TFT_BL` to 21.
+
+On the 44-pin expansion board each GPIO has its own signal, V and G pins, so every part can take its power beside its signal pins. If the board has a jumper choosing 3.3 V or 5 V for the V pins, set it to 3.3 V.
 
 The tags sit inside the spool's side walls near the hub. Mount the PN532 flat under the weighing platform, off-centre, so a spool laid on its side puts a tag within about 3 cm of it. Fix the reader to the base, not the platform, so its cable does not pull on the load cell. Keep metal away from the antenna.
 

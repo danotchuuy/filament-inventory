@@ -522,8 +522,10 @@ void setup() {
   pinMode(PIN_ENC_A, INPUT_PULLUP);
   pinMode(PIN_ENC_B, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_A), onEncoder, FALLING);
+#if PIN_TFT_BL >= 0
   pinMode(PIN_TFT_BL, OUTPUT);
   digitalWrite(PIN_TFT_BL, HIGH);
+#endif
 
   SPI.begin(PIN_TFT_SCK, -1, PIN_TFT_MOSI, PIN_TFT_CS);
   tft.init(240, 320);
