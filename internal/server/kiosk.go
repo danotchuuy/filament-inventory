@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -49,9 +50,85 @@ func (m *stationMode) effective(fromStation string) string {
 	return mode
 }
 
+// stationScale is the station's latest reading of its scale, which it sends
+// whenever the weight changes and every few seconds besides. It is kept in
+// memory only and counts as unknown once the station has gone quiet.
+type stationScale struct {
+	mu sync.Mutex
+	g  int
+	at time.Time
+
+	zeroAt time.Time // when the kiosk last asked for the scale to be zeroed; zero once passed on
+}
+
+// askZero notes that the kiosk wants the scale zeroed. The station hears of
+// it in the answer to its next reading.
+func (c *stationScale) askZero() {
+	c.mu.Lock()
+	c.zeroAt = time.Now()
+	c.mu.Unlock()
+}
+
+// takeZero tells, once, whether a recent request to zero is waiting.
+func (c *stationScale) takeZero() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	asked := !c.zeroAt.IsZero() && time.Since(c.zeroAt) < 30*time.Second
+	c.zeroAt = time.Time{}
+	return asked
+}
+
+func (s *Server) handleStationZero(w http.ResponseWriter, r *http.Request) {
+	if s.scale.get() == nil {
+		fail(w, http.StatusConflict, "the station is not reporting its scale")
+		return
+	}
+	s.scale.askZero()
+	writeJSON(w, http.StatusOK, map[string]bool{"zero": true})
+}
+
+const scaleTimeout = 15 * time.Second
+
+func (c *stationScale) set(g int) {
+	c.mu.Lock()
+	c.g, c.at = g, time.Now()
+	c.mu.Unlock()
+}
+
+func (c *stationScale) get() *int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() || time.Since(c.at) > scaleTimeout {
+		return nil
+	}
+	g := c.g
+	return &g
+}
+
+func (s *Server) handleStationWeight(w http.ResponseWriter, r *http.Request) {
+	if !s.fromStation(w, r) {
+		return
+	}
+	var req struct {
+		WeightG *float64 `json:"weight_g"` // what is on the platform now, in grams
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.WeightG == nil || *req.WeightG < -20000 || *req.WeightG > 20000 {
+		fail(w, http.StatusBadRequest, "weight_g is missing or out of range")
+		return
+	}
+	g := int(math.Round(*req.WeightG))
+	s.scale.set(g)
+	writeJSON(w, http.StatusOK, map[string]any{"weight_g": g, "zero": s.scale.takeZero()})
+}
+
 type Kiosk struct {
-	Scan        *ScanResult `json:"scan"` // the last scan, with the roll as it is now; null before the first
+	Scan        *ScanResult `json:"scan"`    // the last scan, with the roll as it is now; null before the first
+	Version     string      `json:"version"` // the server's; the page reloads itself when this changes
 	Mode        string      `json:"mode"`
+	ScaleG      *int        `json:"scale_g"` // what is on the station's scale now; null when the station is not reporting
 	States      []State     `json:"states"`
 	Waiting     int         `json:"waiting"`      // rolls on order, not yet scanned
 	OpenBoxes   int         `json:"open_boxes"`   // packs and mystery boxes still being unpacked
@@ -62,7 +139,7 @@ type Kiosk struct {
 }
 
 func (s *Server) handleKiosk(w http.ResponseWriter, r *http.Request) {
-	k := Kiosk{Mode: s.mode.get()}
+	k := Kiosk{Version: s.version, Mode: s.mode.get(), ScaleG: s.scale.get()}
 	s.mu.Lock()
 	if s.last != nil {
 		scan := *s.last

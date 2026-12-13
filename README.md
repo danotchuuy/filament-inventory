@@ -94,9 +94,9 @@ This follows the layout Bambu Lab printers have used so far. It has been tried a
 | Part | Notes |
 | --- | --- |
 | ESP32-S3-DevKitC-1 | Any ESP32 works if you change the pins in `config.h` |
-| PN532 NFC module | Set its mode switches to I2C |
+| PN532 NFC module | Set its mode switches to I2C: 1 on, 2 off |
 | HX711 amplifier + 5 kg bar load cell | 1 g resolution is plenty |
-| 2" ST7789 SPI display, 240×320 | |
+| 2" ST7789 SPI display, 240×320 | The enclosure fits the GMT020-02 board |
 | EC11 rotary encoder with push switch, and a knob | Picks the mode and the roll state; also zeroes and calibrates the scale |
 | Passive piezo buzzer (optional) | Beeps on a read, a result and an error |
 
@@ -106,11 +106,9 @@ This follows the layout Bambu Lab printers have used so far. It has been tried a
 
 | Signal | ESP32-S3 pin |
 | --- | --- |
-| PN532 SDA / SCL | 8 / 9 |
-| PN532 IRQ / RSTO (reset) | 6 / 7 |
+| PN532 SDA / SCL | 6 / 7 |
 | HX711 DOUT / SCK | 4 / 5 |
-| Display SCL (clock) / SDA (data) | 12 / 11 |
-| Display CS / DC / RST / BL | 10 / 13 / 14 / 21 |
+| Display SCL / SDA / RST / DC / CS / BL | 9 / 10 / 11 / 12 / 13 / 14 |
 | Rotary encoder CLK / DT / SW (common pins to GND) | 16 / 17 / 15 |
 | Piezo buzzer + (other leg to GND) | 18 |
 
@@ -118,23 +116,33 @@ The encoder is wired as a bare 5-pin EC11: the three pins on one side are A, C (
 
 Power everything from 3V3 and GND. All pins are set in `firmware/include/config.h`.
 
+The reader needs only the four wires of its I2C header. Its IRQ and RSTO pins can stay unconnected: the firmware pulses GPIO 2 as a reset at start-up if you do wire RSTO there, and never reads IRQ. Some versions of the display board have no backlight pin (BL), since their backlight is always on; for those, leave GPIO 14 free or set `PIN_TFT_BL` to -1.
+
+The display's six signals are on GPIO 9 to 14, which sit side by side on the board, in the order of the display's header (GND, VCC, SCL, SDA, RST, DC, CS, BL). A ribbon cable from the display therefore plugs its six signal wires straight onto those pins; only the GND and VCC wires go elsewhere, to any G and V pins.
+
+The RGB light on the dev board shows the station's state: dim green when idle, blue while busy, green for a good scan, amber or red for trouble (dim red when idle means no WiFi), purple while receiving a shipment and yellow while checking rolls out. It is on GPIO 48 on most boards and 38 on the v1.1 board (`STATUS_LED_PIN`).
+
+On the 44-pin expansion board each GPIO has its own signal, V and G pins, so every part can take its power beside its signal pins. If the board has a jumper choosing 3.3 V or 5 V for the V pins, set it to 3.3 V.
+
 The tags sit inside the spool's side walls near the hub. Mount the PN532 flat under the weighing platform, off-centre, so a spool laid on its side puts a tag within about 3 cm of it. Fix the reader to the base, not the platform, so its cable does not pull on the load cell. Keep metal away from the antenna.
 
 ### Enclosure
 
 `enclosure/station.scad` is a parametric OpenSCAD design with four parts: a base tray, a round weighing platform, a spacer for the load cell, and a sloped front cover holding the display and the rotary encoder (7 mm hole). Set `part` at the top of the file to export each one.
 
-The ESP32-S3 sits on its 44-pin expansion board (the 83 × 83 mm "1 into 2" breakout with a DC jack sold in kits with the dev board), which is too large to go under the platform. It has its own open tray on the right of the base and screws to four posts with M3 screws; the 2.9 mm holes let the screws cut their own thread. The posts are 76.2 mm apart each way, the figure most sellers give (one lists 76 × 76.5 mm), so measure your board and set `exp_pitch_x` and `exp_pitch_y` first. With the tray the base is 262 × 240 mm. Set `exp_board = false` for a bare dev board in a cradle under the platform, which makes the base 170 × 240 mm.
+The reader sits in a pocket on its pedestal and screws down through its two mounting holes with M3 screws; set `reader_holes` to where the holes are on your board. The display screws to four standoffs behind its window with M2 × 3 mm screws (1.9 mm holes); the defaults fit the GMT020-02 board (37 × 62 mm, holes 28 × 58 mm apart); for another module set `disp_hole_px`, `disp_hole_py`, the window offset `disp_win_dx` and `disp_post_h`.
+
+The ESP32-S3 sits on its 44-pin expansion board (the 83 × 83 mm "1 into 2" breakout with a DC jack sold in kits with the dev board), which is too large to go under the platform. The front bay is made deep and tall enough to hold it: the board screws to four posts on the right with M3 screws (the 2.9 mm holes let the screws cut their own thread), with the ESP32's USB ports facing an open-bottomed slot in the cover's right side, so the cover lifts off with the cables plugged in. The display is on the left of the cover with the knob in front of it, and the HX711 sits in the bay's back left corner. Two wire passes cross the divider: the left one for the load cell's leads, the right one for the reader's. That keeps every lead short. The posts are 76.2 mm apart each way, the figure most sellers give (one lists 76 × 76.5 mm), so measure your board and set `exp_pitch_x` and `exp_pitch_y` first. The base is 170 × 290 mm and the cover rises to 56 mm; behind its peak it falls away at 45°, staying at least 11 mm clear of a 200 mm spool on the platform, to a strip that sits below the spool's rim. Set `exp_board = false` for a bare dev board in a cradle under the platform, which gives a 170 × 240 mm base and a low cover.
 
 ![Assembly with a spool outline](enclosure/assembly.png)
 
 > The parts render as valid solids but have not been printed or test-fitted, and the sizes are typical values for generic modules. Measure your boards and edit the parameters before printing.
 
-Ready-made STLs for the default parameters are in `enclosure/stl/`. To regenerate one after editing: `openscad -D 'part="base"' -o base.stl station.scad`. The platform and spacer print flat without supports; the cover needs supports.
+Ready-made STLs for the default parameters are in `enclosure/stl/`. To regenerate one after editing: `openscad -D 'part="base"' -o base.stl station.scad`. The platform and spacer print flat without supports. The cover is shaped to print standing on its front face, which is how `cover.stl` is exported: its top falls away at 45° behind the peak, it has no back wall (the base's divider closes it), and its rails and side slot end in 45° slopes. The cover snaps onto the base: three small ridges on its rails click into grooves in the base's side walls, and it pulls straight up to come off. If it is too loose or too tight on your printer, change `snap_in` (0.45 mm by default) and reprint the cover. Printed that way it needs no supports except, at most, under the first 2 mm of its two rounded front corners.
 
 The number that matters most is `tag_radius`: the distance from the spool's centre to its tag. Find it with the reader wired up on the bench before printing the base. In use, the spool lies flat on the platform over the hub boss and you turn it until the tag passes over the ring mark.
 
-You also need four screws for the load cell (usually M4 at one end and M5 at the other): socket heads from under the base, countersunk ones through the platform.
+You also need four screws for the load cell, about 16 mm long: two M5 socket heads from under the base into the bar's fixed end, and two M4 countersunk ones through the platform and spacer into its free end. If your bar has its threads the other way round, swap `lc_bolt_d` and `lc_plat_bolt_d`.
 
 ### Flash
 
@@ -146,6 +154,8 @@ pio run -t upload
 
 Needs [PlatformIO](https://platformio.org/install/cli).
 
+The station reports its start-up over the board's own USB port at 115200 baud: whether it joined the WiFi and with what address, and whether the reader and scale answered. If the board sits in download mode after flashing through that port ("waiting for download"), press its reset button or unplug it and plug it back in.
+
 ### Calibrate the scale
 
 With nothing on the platform, hold the knob in for 2 seconds, clear the platform when asked, then place a known weight (1000 g unless you change `CAL_WEIGHT_G`). The factor is saved on the device. Between rolls the station also re-zeroes itself: with nothing on the platform, a steady reading within 25 g of zero for 20 seconds is taken to be drift and zeroed out, so do not leave small objects on it. A short press zeroes the scale.
@@ -154,7 +164,7 @@ With nothing on the platform, hold the knob in for 2 seconds, clear the platform
 
 `http://<server>:8080/kiosk.html` is a full-screen page for a monitor beside the station, such as a Raspberry Pi with a small display. After each scan it shows the roll, what is left on it and where it goes in large type, with buttons for the roll's state, **Take to the printer**, **Dried today** and **Archive**. Between scans it shows what is waiting to be scanned, in the printer, due for ordering and due for drying.
 
-`kiosk-image/build.sh http://<server>:8080/kiosk.html` builds an SD card image for a Raspberry Pi 4 that boots straight into that page: Raspberry Pi OS Lite with no desktop, and Chromium full-screen under `cage`. It needs Linux with sudo and Docker (used to run the ARM setup under emulation). Write the resulting `.img.xz` to a card of 8 GB or more. The card's `bootfs` partition holds a `kiosk.txt` for the page address, Wi-Fi, screen rotation, time zone and an SSH key; it is applied at every boot. The `kiosk` user has no password, so remote login works only with that key. The image has not been tested on a Pi yet.
+`kiosk-image/build.sh http://<server>:8080/kiosk.html` builds an SD card image for a Raspberry Pi 4 that boots straight into that page: Raspberry Pi OS Lite with no desktop, and Chromium full-screen under `cage`. It needs Linux with sudo and Docker (used to run the ARM setup under emulation). Write the resulting `.img.xz` to a card of 8 GB or more. The card's `bootfs` partition holds a `kiosk.txt` for the page address, Wi-Fi, screen rotation, time zone, an SSH key and how long the screen stays lit; it is applied at every boot. With the official touch display the backlight goes off after 10 minutes without a touch (`screen_off`, in minutes; 0 keeps it on) and the next touch wakes it without pressing anything on the page; so does scanning a spool at the station. The mouse pointer is hidden unless `pointer=1`. The `kiosk` user has no password, so remote login works only with that key.
 
 The three buttons along the top set the station's mode (normal, receiving a shipment, taking out) from the screen. That mode applies whenever the station's own knob is on normal, and falls back to normal after 15 minutes without a scan.
 
@@ -176,6 +186,14 @@ Authorization: Bearer <STATION_TOKEN>        (only if the server has one)
 ```
 
 `weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; `"mode"` is `"receive"` while the station is receiving a shipment and `"checkout"` while rolls are being taken out; `"archive": true` retires the roll if it is empty; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
+
+```
+POST /api/station/weight
+
+{"weight_g": 1249.5}
+```
+
+The station sends what is on its scale whenever the reading changes by a gram, and every two seconds besides. The answer carries `"zero": true` once after the kiosk's Zero button was pressed (`POST /api/station/zero`), and the station then zeroes its scale. The kiosk page shows it in its top bar; the server forgets it 15 seconds after the last report. The station's own screen shows the same reading: large when idle, and in the corner of a scan result.
 
 ## Tests
 

@@ -25,6 +25,15 @@
 
 #include "config.h"
 
+// 1: the display's header is on the left as you read it; 3: on the right.
+// The RGB light on the dev board: GPIO 48 on most, 38 on the v1.1 board.
+#ifndef STATUS_LED_PIN
+#define STATUS_LED_PIN 48
+#endif
+#ifndef TFT_ROTATION
+#define TFT_ROTATION 3
+#endif
+
 // Sectors 0-4 hold every field the server reads.
 static const uint8_t SECTORS_TO_READ = 5;
 static const uint8_t BLOCKS_TO_READ = SECTORS_TO_READ * 4;
@@ -59,6 +68,32 @@ static const int8_t MODE_CHECKOUT = -1, MODE_NORMAL = 0, MODE_RECEIVE = 1;
 static int8_t mode = MODE_NORMAL;
 static bool emptyOffered = false; // the last result was an empty roll: a press archives it
 static uint32_t modeTouched = 0;
+
+// Start-up reports go to both of the board's USB ports: its own (Serial) and
+// the one behind the serial chip (Serial0).
+static void logf(const char *fmt, ...) {
+  char line[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  Serial.print(line);
+#if ARDUINO_USB_CDC_ON_BOOT
+  Serial0.print(line);
+#endif
+}
+
+// The board's own RGB light: blue while busy, green for a good scan, amber
+// or red for trouble, and a dim colour for the mode while idle.
+static void led(uint8_t r, uint8_t g, uint8_t b) {
+#if STATUS_LED_PIN >= 0
+  static uint32_t shown = 0xff000000;
+  uint32_t want = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+  if (want == shown) return;
+  shown = want;
+  rgbLedWrite(STATUS_LED_PIN, r, g, b);
+#endif
+}
 
 static void beep(uint16_t hz, uint16_t ms) {
 #if PIN_BUZZER >= 0
@@ -99,6 +134,10 @@ static void header(const char *title, uint16_t color) {
 
 static void message(const char *title, uint16_t color, const String &l1, const String &l2 = "") {
   header(title, color);
+  if (color == ST77XX_RED) led(40, 0, 0);
+  else if (color == ST77XX_ORANGE) led(40, 14, 0);
+  else if (color == ST77XX_GREEN) led(0, 40, 0);
+  else led(0, 0, 40);
   tft.setTextColor(FG);
   tft.setTextSize(2);
   tft.setTextWrap(true);
@@ -111,11 +150,35 @@ static void message(const char *title, uint16_t color, const String &l1, const S
   idleDirty = true;
 }
 
+// The scale's reading, kept current in a corner of a scan result.
+static long liveShown = LONG_MIN;
+static void drawLiveWeight(float grams) {
+  long g = lroundf(grams);
+  if (g == liveShown) return;
+  liveShown = g;
+  tft.fillRect(232, 62, 88, 34, BG);
+  tft.setTextColor(DIM);
+  tft.setTextSize(1);
+  tft.setCursor(232, 64);
+  tft.print("ON THE SCALE");
+  tft.setTextColor(FG);
+  tft.setTextSize(2);
+  tft.setCursor(232, 78);
+  tft.printf("%ld g", g);
+}
+
 static void drawIdle(float grams) {
   // A result stays up for a minute after the spool is lifted, so it can be
   // read on the way to the rack.
-  if (showingResult && millis() - resultAt < 60000) return;
+  if (showingResult && millis() - resultAt < 60000) {
+    drawLiveWeight(grams);
+    return;
+  }
   showingResult = false;
+  if (WiFi.status() != WL_CONNECTED) led(10, 0, 0);
+  else if (mode == MODE_RECEIVE) led(8, 0, 10);
+  else if (mode == MODE_CHECKOUT) led(10, 7, 0);
+  else led(0, 5, 0);
   if (idleDirty) {
     if (mode == MODE_RECEIVE) {
       header("Receiving shipment", ST77XX_ORANGE);
@@ -156,6 +219,7 @@ static uint16_t parseColor(const char *hex) {
 }
 
 static void drawResult(JsonDocument &doc) {
+  led(0, 40, 0);
   JsonObject sp = doc["spool"];
   JsonObject loc = sp["loc"];
   bool placed = !loc.isNull();
@@ -250,12 +314,33 @@ static void drawResult(JsonDocument &doc) {
   showingResult = true;
   idleDirty = true;
   resultAt = millis();
+  liveShown = LONG_MIN;
+  drawLiveWeight(lastGrams);
 }
 
 // ---------- tag reading ----------
 
 static void hmacSha256(const uint8_t *key, size_t keyLen, const uint8_t *in, size_t inLen, uint8_t out[32]) {
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, keyLen, in, inLen, out);
+  // HMAC built from plain SHA-256: newer mbedTLS no longer offers its HMAC
+  // calls to applications.
+  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  uint8_t k[64] = {0}, pad[64], inner[32];
+  if (keyLen > sizeof(k)) mbedtls_md(info, key, keyLen, k);
+  else memcpy(k, key, keyLen);
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  mbedtls_md_setup(&ctx, info, 0);
+  for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x36;
+  mbedtls_md_starts(&ctx);
+  mbedtls_md_update(&ctx, pad, sizeof(pad));
+  mbedtls_md_update(&ctx, in, inLen);
+  mbedtls_md_finish(&ctx, inner);
+  for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x5c;
+  mbedtls_md_starts(&ctx);
+  mbedtls_md_update(&ctx, pad, sizeof(pad));
+  mbedtls_md_update(&ctx, inner, sizeof(inner));
+  mbedtls_md_finish(&ctx, out);
+  mbedtls_md_free(&ctx);
 }
 
 // HKDF-SHA256 with the tag UID as input keying material, as documented by
@@ -295,9 +380,44 @@ static bool readTag(uint8_t *uid, uint8_t uidLen, uint8_t *dump) {
 
 // ---------- scale ----------
 
+static bool scaleAnswers = false; // the amplifier gave a reading last time
 static float readGrams(uint8_t samples = 3) {
-  if (!scale.wait_ready_timeout(500)) return 0;
+  scaleAnswers = scale.wait_ready_timeout(500);
+  if (!scaleAnswers) return 0;
   return scale.get_units(samples);
+}
+
+// Tells the server what is on the platform, for the kiosk: at once when the
+// reading changes by a gram, though no more than once a second, and every
+// two seconds besides so the server knows the reading is current. The answer
+// says when the kiosk has asked for the scale to be zeroed.
+static void reportWeight(float grams) {
+  static long sent = LONG_MIN;
+  static uint32_t sentAt = 0, quietUntil = 0;
+  if (!scaleAnswers || WiFi.status() != WL_CONNECTED) return;
+  uint32_t now = millis();
+  long g = lroundf(grams);
+  if ((int32_t)(now - quietUntil) < 0) return;
+  if (sent != LONG_MIN && now - sentAt < (g != sent ? 1000UL : 2000UL)) return;
+  HTTPClient http;
+  http.setConnectTimeout(1000);
+  http.setTimeout(1500);
+  http.begin(String(SERVER_URL) + "/api/station/weight");
+  http.addHeader("Content-Type", "application/json");
+  if (strlen(STATION_TOKEN) > 0) http.addHeader("Authorization", String("Bearer ") + STATION_TOKEN);
+  int code = http.POST(String("{\"weight_g\":") + g + "}");
+  String answer = code == 200 ? http.getString() : String();
+  http.end();
+  sent = g;
+  sentAt = millis();
+  if (answer.indexOf("\"zero\":true") >= 0) {
+    logf("scale: zeroed from the kiosk at %ld g\n", g);
+    scale.tare(10);
+    beep(2000, 60);
+    sent = LONG_MIN; // report the new reading at once
+  }
+  // a server that is away or too old to take readings is left alone for a while
+  if (code != 200) quietUntil = sentAt + 30000;
 }
 
 // Waits for the reading to settle (four in a row within 3 g) or 5 s.
@@ -378,6 +498,11 @@ static void ensureWifi() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   uint32_t start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) delay(200);
+  if (WiFi.status() == WL_CONNECTED) {
+    logf("wifi: connected to %s as %s, %d dBm\n", WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  } else {
+    logf("wifi: not connected to %s, status %d\n", WIFI_SSID, (int)WiFi.status());
+  }
 }
 
 // Sends a scan. stateId >= 0 re-sends the same placement with the state the
@@ -410,6 +535,7 @@ static bool sendScan(const uint8_t *dump, float grams, long stateId = -1, bool a
   ensureWifi();
   if (WiFi.status() != WL_CONNECTED) {
     message("No WiFi", ST77XX_RED, "Scan not sent", WIFI_SSID);
+    logf("scan: not sent, no WiFi\n");
     return false;
   }
   HTTPClient http;
@@ -420,6 +546,7 @@ static bool sendScan(const uint8_t *dump, float grams, long stateId = -1, bool a
   int code = http.POST(body);
   String payload = code > 0 ? http.getString() : String();
   http.end();
+  logf("scan: %.1f g sent, server answered %d %s\n", grams, code, code == 200 ? "" : payload.substring(0, 90).c_str());
 
   JsonDocument doc;
   bool parsed = code > 0 && deserializeJson(doc, payload) == DeserializationError::Ok;
@@ -489,16 +616,21 @@ static long chooseState(int32_t firstMove) {
 
 void setup() {
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+  Serial0.begin(115200);
+#endif
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   pinMode(PIN_ENC_A, INPUT_PULLUP);
   pinMode(PIN_ENC_B, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_A), onEncoder, FALLING);
+#if PIN_TFT_BL >= 0
   pinMode(PIN_TFT_BL, OUTPUT);
   digitalWrite(PIN_TFT_BL, HIGH);
+#endif
 
   SPI.begin(PIN_TFT_SCK, -1, PIN_TFT_MOSI, PIN_TFT_CS);
   tft.init(240, 320);
-  tft.setRotation(1); // landscape, 320x240
+  tft.setRotation(TFT_ROTATION); // landscape, 320x240
   message("Starting", ST77XX_CYAN, "Connecting to WiFi", WIFI_SSID);
 
   prefs.begin("station");
@@ -514,6 +646,10 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   ensureWifi();
+  beep(1800, 80); // start-up chirp: two rising notes
+  delay(110);
+  beep(2600, 120);
+  logf("start: reader %s, scale %s\n", nfcOk ? "found" : "not found", scale.is_ready() ? "answering" : "silent");
   if (!nfcOk) {
     message("Reader", ST77XX_RED, "PN532 not found", "Check wiring and its I2C switches");
     delay(5000);
@@ -546,11 +682,14 @@ void loop() {
     float g = readGrams(1);
     autoZero(g);
     drawIdle(g);
+    reportWeight(g);
     return;
   }
 
   static uint8_t dump[BLOCKS_TO_READ * 16];
+  logf("tag: seen, id %d bytes\n", uidLen);
   if (uidLen != 4 || !readTag(uid, uidLen, dump)) {
+    logf("tag: could not be read (moved away, or its keys were refused)\n");
     // Either the tag slipped out of range mid-read or it is not a Bambu tag.
     message("Tag", ST77XX_ORANGE, "Could not read tag", "Hold the spool still, or not a Bambu spool");
     beep(400, 250);
@@ -558,6 +697,7 @@ void loop() {
     return;
   }
 
+  logf("tag: read\n");
   beep(2400, 40); // tag read
   message("Weighing", ST77XX_CYAN, "Hold still...");
   modeTouched = millis(); // a scan keeps the mode alive
@@ -601,7 +741,10 @@ void loop() {
       encoderDelta();
       misses = 0;
     }
-    delay(100);
+    float g = readGrams(1);
+    drawLiveWeight(g);
+    reportWeight(g);
+    delay(50);
   }
   resultAt = millis();
 }

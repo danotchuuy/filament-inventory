@@ -918,3 +918,101 @@ SKU: B-KC010
 		t.Errorf("gift: %+v", gift)
 	}
 }
+
+func TestStationWeight(t *testing.T) {
+	c := newClient(t)
+	var k Kiosk
+	if code := c.do("GET", "/api/station/kiosk", nil, &k); code != 200 || k.ScaleG != nil {
+		t.Fatalf("before any reading: %d %v", code, k.ScaleG)
+	}
+	if code := c.do("POST", "/api/station/zero", nil, nil); code != 409 {
+		t.Errorf("zero with no station reporting: %d", code)
+	}
+	if code := c.do("POST", "/api/station/weight", map[string]any{"weight_g": 1249.6}, nil); code != 200 {
+		t.Fatalf("report: %d", code)
+	}
+	if code := c.do("GET", "/api/station/kiosk", nil, &k); code != 200 || k.ScaleG == nil || *k.ScaleG != 1250 {
+		t.Fatalf("after a reading: %d %v", code, k.ScaleG)
+	}
+	if code := c.do("POST", "/api/station/weight", map[string]any{}, nil); code != 400 {
+		t.Errorf("no weight: %d", code)
+	}
+	// A request to zero from the kiosk reaches the station once, with the
+	// answer to its next reading.
+	var ans struct {
+		Zero bool `json:"zero"`
+	}
+	c.do("POST", "/api/station/weight", map[string]any{"weight_g": 12}, &ans)
+	if ans.Zero {
+		t.Error("zero passed on without being asked for")
+	}
+	if code := c.do("POST", "/api/station/zero", nil, nil); code != 200 {
+		t.Fatalf("ask to zero: %d", code)
+	}
+	c.do("POST", "/api/station/weight", map[string]any{"weight_g": 12}, &ans)
+	if !ans.Zero {
+		t.Error("zero not passed on")
+	}
+	c.do("POST", "/api/station/weight", map[string]any{"weight_g": 0}, &ans)
+	if ans.Zero {
+		t.Error("zero passed on twice")
+	}
+}
+
+func TestSameCode(t *testing.T) {
+	for _, c := range []struct {
+		tag, invoice string
+		want         bool
+	}{
+		{"A00-K00", "A00-K0", true}, {"A00-B08", "A00-B8", true}, {"A01-R02", "a01-r2", true},
+		{"G03-W00", "G03-W00", true}, {"A00-G6", "A00-G06", true}, {"A00-K10", "A00-K1", false},
+		{"A00-K0", "A01-K0", false}, {"A00-B8", "A00-B9", false}, {"", "", false}, {"G03-G01", "G00-G01", false},
+	} {
+		if got := sameCode(c.tag, c.invoice); got != c.want {
+			t.Errorf("sameCode(%q, %q) = %v, want %v", c.tag, c.invoice, got, c.want)
+		}
+	}
+}
+
+// A tag that pads its colour code with a zero still claims its own order
+// line, and does so ahead of an open box that would take its material.
+func TestPaddedCodeMatchesLine(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/orders", map[string]any{"order_no": "US1", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PLA Basic 10 Pack", "box": true, "materials": "PLA Basic", "qty": 10, "unit_cost_cents": 1049},
+		{"product": "PLA Basic", "name": "Dark Gray", "code": "A00-D3", "form": "refill", "qty": 1, "unit_cost_cents": 1023},
+	}}, nil)
+	var res ScanResult
+	body := map[string]any{"tray_uid": uidA, "detail": "PLA Basic", "variant_id": "A00-D03", "color_hex": "545454", "nominal_g": 1000, "gross_g": 1110, "mode": "receive"}
+	if code := c.do("POST", "/api/sim/scan", body, &res); code != 200 {
+		t.Fatalf("scan: status %d", code)
+	}
+	if res.Spool.ColorName != "Dark Gray" || res.Spool.CostCents == nil || *res.Spool.CostCents != 1023 || res.Spool.Form != "refill" {
+		t.Errorf("padded code: %q, cost %v, %s", res.Spool.ColorName, res.Spool.CostCents, res.Spool.Form)
+	}
+}
+
+func TestSetColour(t *testing.T) {
+	c := newClient(t)
+	a := c.sim(uidA, 1250)
+	path := fmt.Sprintf("/api/spools/%d", a.Spool.ID)
+	if code := c.do("PATCH", path, map[string]any{"color_hex": "#951E23"}, nil); code != 200 {
+		t.Fatalf("set colour: %d", code)
+	}
+	var got struct {
+		Spool Spool `json:"spool"`
+	}
+	if c.do("GET", path, nil, &got); got.Spool.ColorHex != "951e23ff" {
+		t.Errorf("colour is %q", got.Spool.ColorHex)
+	}
+	if code := c.do("PATCH", path, map[string]any{"color_hex": "red"}, nil); code != 400 {
+		t.Errorf("bad colour: %d", code)
+	}
+}
+
+// A roll whose tag pads its code is still the kit's own filament.
+func TestKitCodePadding(t *testing.T) {
+	if !hasCode(&Spool{VariantID: "A00-D03"}, "A00-D3") || hasCode(&Spool{VariantID: "A00-D03"}, "A01-D3") || hasCode(&Spool{}, "") {
+		t.Error("hasCode does not treat A00-D03 as A00-D3, or matches too much")
+	}
+}

@@ -5,13 +5,16 @@ get() { [ -f "$CONF" ] && sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p"
 
 url=$(get url); rotate=$(get rotate); tz=$(get timezone)
 ssid=$(get wifi_ssid); psk=$(get wifi_password); country=$(get wifi_country)
-key=$(get ssh_key)
+key=$(get ssh_key); off=$(get screen_off); pointer=$(get pointer)
 
 case "$rotate" in 90|180|270) ;; *) rotate=0 ;; esac
+case "$off" in ""|*[!0-9]*) off=0 ;; esac
 umask 022
 {
   printf 'KIOSK_URL=%q\n' "$url"
   printf 'KIOSK_ROTATE=%q\n' "$rotate"
+  printf 'KIOSK_SCREEN_OFF=%q\n' "$off"
+  printf 'KIOSK_POINTER=%q\n' "$([ "$pointer" = 1 ] && echo 1 || echo 0)"
 } > /etc/kiosk.env
 
 if [ -n "$tz" ] && [ -f "/usr/share/zoneinfo/$tz" ]; then

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs on tty1 after the kiosk user is logged in automatically.
 [ -r /etc/kiosk.env ] && . /etc/kiosk.env
-export KIOSK_URL KIOSK_ROTATE=${KIOSK_ROTATE:-0}
+export KIOSK_URL KIOSK_ROTATE=${KIOSK_ROTATE:-0} KIOSK_SCREEN_OFF=${KIOSK_SCREEN_OFF:-0}
 clear
 if [ -z "$KIOSK_URL" ]; then
   echo "No page to show: set url= in kiosk.txt on the card, then restart."
@@ -15,4 +15,9 @@ until curl -fsS -m 5 -o /dev/null "$KIOSK_URL"; do
   [ "$n" -eq 1 ] && printf '\n\nNo answer yet. Settings are in kiosk.txt on the card.\n\n'
   sleep 3
 done
+/usr/local/bin/kiosk-screen &
+if [ "${KIOSK_POINTER:-0}" != 1 ]; then
+  # no mouse pointer: a theme in which every pointer is transparent
+  /usr/local/bin/kiosk-cursor "$HOME/.icons/kiosk-blank" && export XCURSOR_THEME=kiosk-blank XCURSOR_SIZE=24
+fi
 exec cage -d -s -- /usr/local/bin/kiosk-browser

@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Writes a cursor theme whose every pointer is one transparent dot, which
+hides the mouse pointer on a touch screen. Usage: kiosk-cursor <theme dir>"""
+import os
+import struct
+import sys
+
+NAMES = """default left_ptr arrow top_left_arrow pointer hand hand1 hand2 pointing_hand text xterm
+ibeam wait watch progress left_ptr_watch half-busy help question_arrow whats_this crosshair cross
+tcross move fleur all-scroll grab grabbing openhand closedhand dnd-move dnd-copy dnd-link dnd-none
+dnd-no-drop dnd-ask copy alias link context-menu cell plus vertical-text not-allowed no-drop
+forbidden crossed_circle circle pirate X_cursor zoom-in zoom-out col-resize row-resize e-resize
+n-resize s-resize w-resize ne-resize nw-resize se-resize sw-resize ew-resize ns-resize nesw-resize
+nwse-resize sb_h_double_arrow sb_v_double_arrow h_double_arrow v_double_arrow size_hor size_ver
+size_bdiag size_fdiag size_all split_h split_v right_side left_side top_side bottom_side
+top_left_corner top_right_corner bottom_left_corner bottom_right_corner right_ptr up_arrow
+sb_up_arrow sb_down_arrow sb_left_arrow sb_right_arrow draft_large draft_small center_ptr
+pencil hand3 wayland-cursor""".split()
+
+IMAGE = 0xFFFD0002
+blank = (struct.pack("<4sIII", b"Xcur", 16, 0x10000, 1) + struct.pack("<III", IMAGE, 24, 28)
+         + struct.pack("<IIIIIIIII", 36, IMAGE, 24, 1, 1, 1, 0, 0, 0) + struct.pack("<I", 0))
+
+theme = sys.argv[1]
+cursors = os.path.join(theme, "cursors")
+os.makedirs(cursors, exist_ok=True)
+with open(os.path.join(theme, "index.theme"), "w") as f:
+    f.write("[Icon Theme]\nName=kiosk-blank\nComment=No pointer\n")
+for name in NAMES:
+    with open(os.path.join(cursors, name), "wb") as f:
+        f.write(blank)

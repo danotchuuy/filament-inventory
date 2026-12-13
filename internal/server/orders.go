@@ -180,15 +180,37 @@ func (s *Store) AddOrder(o Order) error {
 	return tx.Commit()
 }
 
+// sameCode tells whether a tag's variant code and an invoice's are the same
+// colour. Tags often pad the number at the end with a zero where the invoice
+// does not: A00-K00 on the tag is A00-K0 on the invoice.
+func sameCode(a, b string) bool { return a != "" && normCode(a) == normCode(b) }
+
+func normCode(c string) string {
+	c = strings.ToUpper(strings.TrimSpace(c))
+	end := len(c)
+	for end > 0 && c[end-1] >= '0' && c[end-1] <= '9' {
+		end--
+	}
+	// Only the number after the last letter is trimmed: G03-W00 keeps its G03.
+	if end == 0 || end == len(c) || c[end-1] == '-' {
+		return c
+	}
+	digits := strings.TrimLeft(c[end:], "0")
+	if digits == "" {
+		digits = "0"
+	}
+	return c[:end] + digits
+}
+
 // MatchPending finds the purchase a newly scanned spool most likely came
 // from: the oldest pending item with the tag's variant code. Items without a
 // code match on product name, but only when that is unambiguous.
 func (s *Store) MatchPending(variantID, detail string) (*OrderItem, error) {
-	const sel = `SELECT i.id, i.name, i.form, i.unit_cost_cents FROM order_items i JOIN orders o ON o.id = i.order_id
+	const sel = `SELECT i.id, i.name, i.form, i.unit_cost_cents, i.code FROM order_items i JOIN orders o ON o.id = i.order_id
 		WHERE i.box = 0 AND i.received < i.qty AND `
 	const order = ` ORDER BY o.ordered_at, o.id, i.id`
-	read := func(q string, arg string) ([]OrderItem, error) {
-		rows, err := s.db.Query(sel+q+order, arg)
+	read := func(q string, args ...any) ([]OrderItem, error) {
+		rows, err := s.db.Query(sel+q+order, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -196,7 +218,7 @@ func (s *Store) MatchPending(variantID, detail string) (*OrderItem, error) {
 		var l []OrderItem
 		for rows.Next() {
 			var it OrderItem
-			if err := rows.Scan(&it.ID, &it.Name, &it.Form, &it.UnitCostCents); err != nil {
+			if err := rows.Scan(&it.ID, &it.Name, &it.Form, &it.UnitCostCents, &it.Code); err != nil {
 				return nil, err
 			}
 			l = append(l, it)
@@ -204,9 +226,14 @@ func (s *Store) MatchPending(variantID, detail string) (*OrderItem, error) {
 		return l, rows.Err()
 	}
 	if variantID != "" {
-		l, err := read(`i.code <> '' AND UPPER(i.code) = UPPER(?)`, variantID)
-		if err != nil || len(l) > 0 {
-			return first(l), err
+		l, err := read(`i.code <> ''`)
+		if err != nil {
+			return nil, err
+		}
+		for i := range l {
+			if sameCode(l[i].Code, variantID) {
+				return &l[i], nil
+			}
 		}
 	}
 	l, err := read(`i.code = '' AND LOWER(i.product) = LOWER(?)`, detail)
@@ -219,13 +246,6 @@ func (s *Store) MatchPending(variantID, detail string) (*OrderItem, error) {
 		}
 	}
 	return &l[0], nil
-}
-
-func first(l []OrderItem) *OrderItem {
-	if len(l) == 0 {
-		return nil
-	}
-	return &l[0]
 }
 
 var ErrNonePending = errors.New("every roll of that purchase has already been received")

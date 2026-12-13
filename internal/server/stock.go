@@ -142,7 +142,7 @@ func (s *Store) Reorders() ([]*Reorder, error) {
 				continue
 			}
 			for _, r := range out {
-				byCode := it.Code != "" && strings.EqualFold(it.Code, r.VariantID)
+				byCode := sameCode(it.Code, r.VariantID)
 				byName := it.Code == "" && strings.EqualFold(it.Product, r.Detail) && strings.EqualFold(it.Name, r.ColorName)
 				if byCode || byName {
 					r.IncomingRolls += it.Pending
