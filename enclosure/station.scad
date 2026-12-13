@@ -95,18 +95,21 @@ cover_flat = 16;     // flat strip at the back, under the spool's overhang
 lip_t = 1.6;
 lip_h = 4;
 disp_x = -22;        // display centre across the cover
-disp_pcb_w = 58;
-disp_pcb_h = 35;
-disp_win_w = 43.8;   // visible area (40.8 x 30.6) plus 1.5 mm all round
+// GMT020-02 board: 37 x 62 mm, panel 35.7 x 51.2 mm, visible area 30.6 x 40.8 mm.
+disp_pcb_w = 62;
+disp_pcb_h = 37;
+disp_header_side = 1; // 1: header pins on the +x short edge, -1: on -x
+disp_win_w = 43.8;   // visible area plus 1.5 mm all round
 disp_win_h = 33.6;
-disp_win_dx = 0;     // window offset from the board centre
+// The visible area sits 3.2 mm towards the header from the middle of the holes.
+disp_win_dx = 3.2 * disp_header_side;
 disp_win_dy = 0;
 // The board screws to four standoffs behind the window with M2 x 3 screws.
-disp_hole_px = 53;   // mounting holes, centre to centre along the board. MEASURE.
-disp_hole_py = 30;   // and across it. MEASURE.
+disp_hole_px = 58;   // mounting holes, centre to centre along the board
+disp_hole_py = 28;   // and across it
 disp_hole_d = 1.9;   // an M2 screw cuts its own thread in this
 disp_post_d = 5;
-disp_post_h = 4;     // board face to the inside of the cover: the panel's thickness
+disp_post_h = 3.5;   // board face to the inside of the cover: the 2.2 mm panel, its tape and some air
 knob_d = 7.2;        // hole for the rotary encoder's threaded bushing (EC11); 0 for none
 knob_x = 48;
 notch_x = -55;       // wire pass between the bays
