@@ -30,6 +30,9 @@
 #define PIN_TFT_DC 13
 #define PIN_TFT_RST 14
 #define PIN_TFT_BL 21
+// Which way up the picture is. 3: the display's header is on the left as you
+// read it (how the enclosure's cover holds it); 1: on the right.
+#define TFT_ROTATION 3
 
 // Rotary encoder (EC11 type), common pin to GND. Turning it after a scan
 // picks the roll's state; its push switch confirms. With nothing on the

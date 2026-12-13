@@ -25,6 +25,11 @@
 
 #include "config.h"
 
+// 3: the display's header is on the left as you read it; 1: on the right.
+#ifndef TFT_ROTATION
+#define TFT_ROTATION 3
+#endif
+
 // Sectors 0-4 hold every field the server reads.
 static const uint8_t SECTORS_TO_READ = 5;
 static const uint8_t BLOCKS_TO_READ = SECTORS_TO_READ * 4;
@@ -522,7 +527,7 @@ void setup() {
 
   SPI.begin(PIN_TFT_SCK, -1, PIN_TFT_MOSI, PIN_TFT_CS);
   tft.init(240, 320);
-  tft.setRotation(1); // landscape, 320x240
+  tft.setRotation(TFT_ROTATION); // landscape, 320x240
   message("Starting", ST77XX_CYAN, "Connecting to WiFi", WIFI_SSID);
 
   prefs.begin("station");

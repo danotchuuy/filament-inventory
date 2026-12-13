@@ -98,7 +98,7 @@ disp_x = -22;        // display centre across the cover
 // GMT020-02 board: 37 x 62 mm, panel 35.7 x 51.2 mm, visible area 30.6 x 40.8 mm.
 disp_pcb_w = 62;
 disp_pcb_h = 37;
-disp_header_side = 1; // 1: header pins on the +x short edge, -1: on -x
+disp_header_side = -1; // -1: header pins on the short edge away from the knob, 1: towards it
 disp_win_w = 43.8;   // visible area plus 1.5 mm all round
 disp_win_h = 33.6;
 // The visible area sits 3.2 mm towards the header from the middle of the holes.
