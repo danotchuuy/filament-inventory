@@ -34,8 +34,10 @@ lc_h = 12.7;
 lc_hole_inset = 5;   // end of bar to first hole
 lc_hole_pitch = 15;  // between the two holes at each end
 lc_mount_len = 25;   // length of bar clamped at each end
-lc_bolt_d = 5.5;     // clearance for M5; also passes M4
-lc_head_d = 10.5;    // head clearance, base (socket head) and platform (countersunk)
+lc_bolt_d = 5.5;     // base end: clearance for M5
+lc_head_d = 10.5;    // base end: clearance for an M5 socket head
+lc_plat_bolt_d = 4.5; // platform end: clearance for M4
+lc_plat_head_d = 9;   // platform end: an M4 countersunk head
 lc_head_h = 5.5;     // counterbore depth in the base
 pillar_h = 10;       // lifts the bar off the floor; sets the room for the ESP32
 spacer_h = 4;
@@ -98,12 +100,12 @@ hx_y = exp_board ? -zone / 2 - wall - 3 - 1.6 - (hx_d + 0.6) / 2 : 60;
 cover_t = 2;
 cover_front_z = exp_board ? 38 : 14; // top of the cover at its front edge
 cover_peak_z = exp_board ? 56 : 0;   // top of the slope; 0: level with the flat strip
-cover_flat = exp_board ? 26 : 16;    // flat strip at the back, under the spool's overhang;
-                                     // the tall part starts 12 mm clear of a 200 mm spool
+cover_flat = exp_board ? 20 : 16;    // flat strip at the back, under the spool's overhang.
+                                     // Behind the peak the cover falls to it at 45 degrees.
 lip_t = 1.6;
 lip_h = 4;
 disp_x = exp_board ? -45 : -22; // display centre across the cover
-disp_dy = exp_board ? 16 : 0;   // and up the slope from its middle
+disp_dy = exp_board ? 14 : 0;   // and up the slope from its middle
 // GMT020-02 board: 37 x 62 mm, panel 35.7 x 51.2 mm, visible area 30.6 x 40.8 mm.
 disp_pcb_w = 62;
 disp_pcb_h = 37;
@@ -121,7 +123,7 @@ disp_post_d = 5;
 disp_post_h = 3.5;   // board face to the inside of the cover: the 2.2 mm panel, its tape and some air
 knob_d = 7.2;        // hole for the rotary encoder's threaded bushing (EC11); 0 for none
 knob_x = exp_board ? -45 : 48; // with the board in the bay the knob sits in front of the display
-knob_dy = exp_board ? -28 : 0;
+knob_dy = exp_board ? -25 : 0;
 notch_x = 55;        // wire pass between the bays, on the right
 notch_w = 16;
 notch2_x = exp_board ? -55 : 0; // second wire pass, on the left, for the load cell; 0 for none
@@ -148,12 +150,13 @@ exp_y = yf + wall + exp_clear + exp_d / 2;         // and the front wall
 slope_top_z = cover_peak_z > 0 ? cover_peak_z : cover_back_z;
 bay_in_d = bay_d - 1.5 * wall;
 bay_in_yc = (yf + wall + y_div - wall / 2) / 2;
-slope_y1 = yb - cover_flat;
+step_run = slope_top_z - cover_back_z;            // the 45 degree fall behind the peak
+slope_y1 = yb - cover_flat - step_run;
 slope_a = atan2(slope_top_z - cover_front_z, slope_y1 - yf);
 slope_ym = (yf + slope_y1) / 2;
 slope_zm = (cover_front_z + slope_top_z) / 2;
 
-echo(str("Tall part of the cover clears a 200 mm spool by ", -100 - slope_y1, " mm"));
+echo(str("At the height of the spool's underside the cover is ", -100 - (slope_y1 + slope_top_z - (z_plate0 + plate_t)), " mm clear of a 200 mm spool"));
 echo(str("Base footprint: ", zone, " x ", depth, " mm, platform top at z = ", z_plate0 + plate_t));
 
 module rr2(w, d, r) { offset(r) square([w - 2 * r, d - 2 * r], center = true); }
@@ -232,7 +235,7 @@ module base() {
 
 // ---------------- platform and spacer ----------------
 module platform() {
-  cs_h = (lc_head_d - lc_bolt_d) / 2; // 90 degree countersink
+  cs_h = (lc_plat_head_d - lc_plat_bolt_d) / 2; // 90 degree countersink
   difference() {
     union() {
       cylinder(d = plat_d, h = plate_t);
@@ -240,9 +243,9 @@ module platform() {
     }
     if (hub_d > 0) translate([0, 0, plate_t]) cylinder(d = hub_d - 9, h = hub_h + 1);
     lc_holes_at(lc_len / 2, -1) {
-      translate([0, 0, -1]) cylinder(d = lc_bolt_d, h = plate_t + 2);
-      translate([0, 0, plate_t - cs_h]) cylinder(d1 = lc_bolt_d, d2 = lc_head_d, h = cs_h + 0.01);
-      translate([0, 0, plate_t]) cylinder(d = lc_head_d, h = hub_h + 1);
+      translate([0, 0, -1]) cylinder(d = lc_plat_bolt_d, h = plate_t + 2);
+      translate([0, 0, plate_t - cs_h]) cylinder(d1 = lc_plat_bolt_d, d2 = lc_plat_head_d, h = cs_h + 0.01);
+      translate([0, 0, plate_t]) cylinder(d = lc_plat_head_d, h = hub_h + 1);
     }
     // ring groove marking where the tag has to sit
     translate([reader_x, reader_y, plate_t - 0.4]) difference() {
@@ -255,15 +258,18 @@ module platform() {
 module spacer() {
   difference() {
     translate([lc_len / 2 - lc_mount_len, -lc_w / 2 - 2, 0]) cube([lc_mount_len, lc_w + 4, spacer_h]);
-    lc_holes_at(lc_len / 2, -1) translate([0, 0, -1]) cylinder(d = lc_bolt_d, h = spacer_h + 2);
+    lc_holes_at(lc_len / 2, -1) translate([0, 0, -1]) cylinder(d = lc_plat_bolt_d, h = spacer_h + 2);
   }
 }
 
 // ---------------- cover ----------------
 // Side profile in (y, z); ext pushes the open bottom edge further down.
-module cover_profile(ext = 0) {
+// Side profile in (y, z). The cover is made to print standing on its front
+// face without supports: behind the peak it falls at 45 degrees, and it has no
+// back wall, since the base's divider closes it there.
+module cover_profile(ext = 0, back = 0) {
   polygon([[yf, bay_wall_h - ext], [yf, cover_front_z], [slope_y1, slope_top_z],
-           [slope_y1, cover_back_z], [yb, cover_back_z], [yb, bay_wall_h - ext]]);
+           [slope_y1 + step_run, cover_back_z], [yb + back, cover_back_z], [yb + back, bay_wall_h - ext]]);
 }
 module cover_outer() {
   intersection() {
@@ -274,7 +280,7 @@ module cover_outer() {
 module cover_cavity() {
   intersection() {
     translate([-zone / 2 + cover_t, 0, 0]) rotate([90, 0, 90]) linear_extrude(zone - 2 * cover_t)
-      offset(delta = -cover_t) cover_profile(ext = 10);
+      offset(delta = -cover_t) cover_profile(ext = 10, back = 10);
     translate([0, yc, -50]) rrect(zone - 2 * cover_t, depth - 2 * cover_t, max(corner_r - cover_t, 0.5), 300);
   }
 }
@@ -285,21 +291,26 @@ module disp_holes() {
 }
 
 module cover() {
-  lip_w = zone - 2 * wall - 2 * fit;
-  lip_d = bay_in_d - 2 * fit;
+  rail_x = zone / 2 - wall - fit;      // outer face of the rails
+  rail_y0 = yf + wall + fit;           // their front ends, against the base's front wall
+  z_lip = bay_wall_h - lip_h;
   difference() {
     union() {
       difference() { cover_outer(); cover_cavity(); }
-      // lip that drops inside the base walls, tied to the cover's walls
-      intersection() {
-        translate([0, bay_in_yc, bay_wall_h - lip_h]) linear_extrude(lip_h + 3) difference() {
-          translate([0, yc - bay_in_yc]) rr2(zone, depth, corner_r);
-          rr2(lip_w - 2 * lip_t, lip_d - 2 * lip_t, max(r_in - lip_t, 0.5));
+      // a rail down each side drops inside the base walls and ends against
+      // the base's front wall and its divider, which locates the cover
+      difference() {
+        intersection() {
+          for (sx = [-1, 1]) translate([sx > 0 ? rail_x - lip_t : -zone / 2, rail_y0, z_lip])
+            cube([zone / 2 - rail_x + lip_t, yb - rail_y0, lip_h + 3]);
+          union() {
+            cover_outer();
+            for (sx = [-1, 1]) translate([sx > 0 ? rail_x - lip_t : -rail_x, rail_y0, z_lip]) cube([lip_t, yb - rail_y0, lip_h + 0.01]);
+          }
         }
-        union() {
-          cover_outer();
-          translate([0, bay_in_yc, bay_wall_h - lip_h]) linear_extrude(lip_h + 0.01) rr2(lip_w, lip_d, r_in);
-        }
+        // front ends cut back at 45 degrees so they print without support
+        translate([-zone, 0, 0]) rotate([90, 0, 90]) linear_extrude(2 * zone)
+          polygon([[rail_y0 - 1, bay_wall_h], [rail_y0 - 1, z_lip - 1], [rail_y0 + lip_h + 1, z_lip - 1], [rail_y0, bay_wall_h]]);
       }
       // standoffs the display board screws to
       intersection() {
@@ -311,11 +322,11 @@ module cover() {
     disp_holes() translate([0, 0, -cover_t - disp_post_h - 1]) cylinder(d = disp_hole_d, h = disp_post_h + cover_t);
     on_slope(disp_x, disp_dy) translate([disp_win_dx, disp_win_dy, 0]) cube([disp_win_w, disp_win_h, 4 * cover_t], center = true);
     if (knob_d > 0) on_slope(knob_x, knob_dy) cylinder(d = knob_d, h = 30, center = true);
-    // open-bottomed slot in the right side for the USB and power leads
-    if (exp_board) translate([zone / 2 - 12, exp_y - exp_port_w / 2, -1]) cube([13, exp_port_w, exp_port_z + 1]);
-    // wire passes, matching the notches in the divider
-    for (nx = notch2_x != 0 ? [notch_x, notch2_x] : [notch_x])
-      translate([nx - notch_w / 2, yb - 7, bay_wall_h - lip_h - 1]) cube([notch_w, 8, lip_h + 13]);
+    // open-bottomed slot in the right side for the USB and power leads; its
+    // back end slopes at 45 degrees, again to print without support
+    if (exp_board) translate([zone / 2 - 12, 0, 0]) rotate([90, 0, 90]) linear_extrude(13)
+      polygon([[exp_y - exp_port_w / 2, -1], [exp_y - exp_port_w / 2, exp_port_z],
+               [exp_y + exp_port_w / 2, exp_port_z], [exp_y + exp_port_w / 2 + exp_port_z + 1, -1]]);
   }
 }
 
@@ -323,7 +334,7 @@ module cover() {
 if (part == "base") base();
 else if (part == "platform") platform();
 else if (part == "spacer") spacer();
-else if (part == "cover") cover();
+else if (part == "cover") translate([0, 0, -yf]) rotate([90, 0, 0]) cover(); // as printed: on its front face
 else {
   color("silver") base();
   color("dimgray") translate([-lc_len / 2, -lc_w / 2, z_bar0]) cube([lc_len, lc_w, lc_h]); // load cell
