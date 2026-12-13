@@ -935,3 +935,36 @@ func TestStationWeight(t *testing.T) {
 		t.Errorf("no weight: %d", code)
 	}
 }
+
+func TestSameCode(t *testing.T) {
+	for _, c := range []struct {
+		tag, invoice string
+		want         bool
+	}{
+		{"A00-K00", "A00-K0", true}, {"A00-B08", "A00-B8", true}, {"A01-R02", "a01-r2", true},
+		{"G03-W00", "G03-W00", true}, {"A00-G6", "A00-G06", true}, {"A00-K10", "A00-K1", false},
+		{"A00-K0", "A01-K0", false}, {"A00-B8", "A00-B9", false}, {"", "", false}, {"G03-G01", "G00-G01", false},
+	} {
+		if got := sameCode(c.tag, c.invoice); got != c.want {
+			t.Errorf("sameCode(%q, %q) = %v, want %v", c.tag, c.invoice, got, c.want)
+		}
+	}
+}
+
+// A tag that pads its colour code with a zero still claims its own order
+// line, and does so ahead of an open box that would take its material.
+func TestPaddedCodeMatchesLine(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/orders", map[string]any{"order_no": "US1", "ordered_at": "2026-12-04", "items": []map[string]any{
+		{"product": "PLA Basic 10 Pack", "box": true, "materials": "PLA Basic", "qty": 10, "unit_cost_cents": 1049},
+		{"product": "PLA Basic", "name": "Dark Gray", "code": "A00-D3", "form": "refill", "qty": 1, "unit_cost_cents": 1023},
+	}}, nil)
+	var res ScanResult
+	body := map[string]any{"tray_uid": uidA, "detail": "PLA Basic", "variant_id": "A00-D03", "color_hex": "545454", "nominal_g": 1000, "gross_g": 1110, "mode": "receive"}
+	if code := c.do("POST", "/api/sim/scan", body, &res); code != 200 {
+		t.Fatalf("scan: status %d", code)
+	}
+	if res.Spool.ColorName != "Dark Gray" || res.Spool.CostCents == nil || *res.Spool.CostCents != 1023 || res.Spool.Form != "refill" {
+		t.Errorf("padded code: %q, cost %v, %s", res.Spool.ColorName, res.Spool.CostCents, res.Spool.Form)
+	}
+}
