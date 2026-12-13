@@ -478,6 +478,7 @@ static bool sendScan(const uint8_t *dump, float grams, long stateId = -1, bool a
   ensureWifi();
   if (WiFi.status() != WL_CONNECTED) {
     message("No WiFi", ST77XX_RED, "Scan not sent", WIFI_SSID);
+    logf("scan: not sent, no WiFi\n");
     return false;
   }
   HTTPClient http;
@@ -488,6 +489,7 @@ static bool sendScan(const uint8_t *dump, float grams, long stateId = -1, bool a
   int code = http.POST(body);
   String payload = code > 0 ? http.getString() : String();
   http.end();
+  logf("scan: %.1f g sent, server answered %d %s\n", grams, code, code == 200 ? "" : payload.substring(0, 90).c_str());
 
   JsonDocument doc;
   bool parsed = code > 0 && deserializeJson(doc, payload) == DeserializationError::Ok;
@@ -624,7 +626,9 @@ void loop() {
   }
 
   static uint8_t dump[BLOCKS_TO_READ * 16];
+  logf("tag: seen, id %d bytes\n", uidLen);
   if (uidLen != 4 || !readTag(uid, uidLen, dump)) {
+    logf("tag: could not be read (moved away, or its keys were refused)\n");
     // Either the tag slipped out of range mid-read or it is not a Bambu tag.
     message("Tag", ST77XX_ORANGE, "Could not read tag", "Hold the spool still, or not a Bambu spool");
     beep(400, 250);
@@ -632,6 +636,7 @@ void loop() {
     return;
   }
 
+  logf("tag: read\n");
   beep(2400, 40); // tag read
   message("Weighing", ST77XX_CYAN, "Hold still...");
   modeTouched = millis(); // a scan keeps the mode alive
