@@ -54,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/station/scan", s.handleStationScan)
 	mux.HandleFunc("GET /api/station/last", s.handleLast)
 	mux.HandleFunc("POST /api/station/weight", s.handleStationWeight)
+	mux.HandleFunc("POST /api/station/zero", s.handleStationZero)
 	mux.HandleFunc("GET /api/station/kiosk", s.handleKiosk)
 	mux.HandleFunc("PUT /api/station/mode", s.handleSetMode)
 	mux.HandleFunc("POST /api/sim/scan", s.handleSimScan)

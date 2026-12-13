@@ -102,16 +102,32 @@ async function poll() {
     const d = await api('GET', 'station/kiosk');
     // The scale reading changes all the time: it is drawn apart from the
     // rest, so that a new reading does not rebuild the page under a finger.
-    $('#scale').innerHTML = d.scale_g == null ? '' : `<span class="lbl">On the scale</span> ${Number(d.scale_g)} g`;
+    const zeroing = Date.now() < zeroUntil;
+    $('#scale').innerHTML = d.scale_g == null ? '' : `<span class="lbl">${zeroing ? 'Zeroing' : 'On the scale'}</span> ${Number(d.scale_g)} g`;
+    $('#zero').hidden = d.scale_g == null;
+    $('#zero').disabled = zeroing;
     delete d.scale_g;
+    // A new server version means a new page: load it.
+    if (version && d.version && d.version !== version) return location.reload();
+    version = d.version || version;
+    delete d.version;
     data = d;
     $('#dot').className = '';
     render();
   } catch (e) {
     $('#dot').className = 'down';
     $('#scale').textContent = '';
+    $('#zero').hidden = true;
   }
 }
+
+// Zeroing the scale: the station hears of it with its next reading, within
+// a couple of seconds.
+let zeroUntil = 0, version = '';
+$('#zero').onclick = async () => {
+  try { await api('POST', 'station/zero'); zeroUntil = Date.now() + 4000; } catch (e) { /* the station is away */ }
+  poll();
+};
 
 setInterval(poll, 1500);
 const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); if (data) render(); };

@@ -193,7 +193,7 @@ POST /api/station/weight
 {"weight_g": 1249.5}
 ```
 
-The station sends what is on its scale whenever the reading changes by a gram, and every five seconds besides. The kiosk page shows it in its top bar; the server forgets it 15 seconds after the last report. The station's own screen shows the same reading: large when idle, and in the corner of a scan result.
+The station sends what is on its scale whenever the reading changes by a gram, and every two seconds besides. The answer carries `"zero": true` once after the kiosk's Zero button was pressed (`POST /api/station/zero`), and the station then zeroes its scale. The kiosk page shows it in its top bar; the server forgets it 15 seconds after the last report. The station's own screen shows the same reading: large when idle, and in the corner of a scan result.
 
 ## Tests
 

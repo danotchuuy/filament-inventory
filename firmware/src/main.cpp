@@ -389,7 +389,8 @@ static float readGrams(uint8_t samples = 3) {
 
 // Tells the server what is on the platform, for the kiosk: at once when the
 // reading changes by a gram, though no more than once a second, and every
-// five seconds besides so the server knows the reading is current.
+// two seconds besides so the server knows the reading is current. The answer
+// says when the kiosk has asked for the scale to be zeroed.
 static void reportWeight(float grams) {
   static long sent = LONG_MIN;
   static uint32_t sentAt = 0, quietUntil = 0;
@@ -397,7 +398,7 @@ static void reportWeight(float grams) {
   uint32_t now = millis();
   long g = lroundf(grams);
   if ((int32_t)(now - quietUntil) < 0) return;
-  if (sent != LONG_MIN && now - sentAt < (g != sent ? 1000UL : 5000UL)) return;
+  if (sent != LONG_MIN && now - sentAt < (g != sent ? 1000UL : 2000UL)) return;
   HTTPClient http;
   http.setConnectTimeout(1000);
   http.setTimeout(1500);
@@ -405,9 +406,16 @@ static void reportWeight(float grams) {
   http.addHeader("Content-Type", "application/json");
   if (strlen(STATION_TOKEN) > 0) http.addHeader("Authorization", String("Bearer ") + STATION_TOKEN);
   int code = http.POST(String("{\"weight_g\":") + g + "}");
+  String answer = code == 200 ? http.getString() : String();
   http.end();
   sent = g;
   sentAt = millis();
+  if (answer.indexOf("\"zero\":true") >= 0) {
+    logf("scale: zeroed from the kiosk at %ld g\n", g);
+    scale.tare(10);
+    beep(2000, 60);
+    sent = LONG_MIN; // report the new reading at once
+  }
   // a server that is away or too old to take readings is left alone for a while
   if (code != 200) quietUntil = sentAt + 30000;
 }

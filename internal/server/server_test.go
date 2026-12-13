@@ -925,6 +925,9 @@ func TestStationWeight(t *testing.T) {
 	if code := c.do("GET", "/api/station/kiosk", nil, &k); code != 200 || k.ScaleG != nil {
 		t.Fatalf("before any reading: %d %v", code, k.ScaleG)
 	}
+	if code := c.do("POST", "/api/station/zero", nil, nil); code != 409 {
+		t.Errorf("zero with no station reporting: %d", code)
+	}
 	if code := c.do("POST", "/api/station/weight", map[string]any{"weight_g": 1249.6}, nil); code != 200 {
 		t.Fatalf("report: %d", code)
 	}
@@ -933,6 +936,26 @@ func TestStationWeight(t *testing.T) {
 	}
 	if code := c.do("POST", "/api/station/weight", map[string]any{}, nil); code != 400 {
 		t.Errorf("no weight: %d", code)
+	}
+	// A request to zero from the kiosk reaches the station once, with the
+	// answer to its next reading.
+	var ans struct {
+		Zero bool `json:"zero"`
+	}
+	c.do("POST", "/api/station/weight", map[string]any{"weight_g": 12}, &ans)
+	if ans.Zero {
+		t.Error("zero passed on without being asked for")
+	}
+	if code := c.do("POST", "/api/station/zero", nil, nil); code != 200 {
+		t.Fatalf("ask to zero: %d", code)
+	}
+	c.do("POST", "/api/station/weight", map[string]any{"weight_g": 12}, &ans)
+	if !ans.Zero {
+		t.Error("zero not passed on")
+	}
+	c.do("POST", "/api/station/weight", map[string]any{"weight_g": 0}, &ans)
+	if ans.Zero {
+		t.Error("zero passed on twice")
 	}
 }
 

@@ -57,6 +57,34 @@ type stationScale struct {
 	mu sync.Mutex
 	g  int
 	at time.Time
+
+	zeroAt time.Time // when the kiosk last asked for the scale to be zeroed; zero once passed on
+}
+
+// askZero notes that the kiosk wants the scale zeroed. The station hears of
+// it in the answer to its next reading.
+func (c *stationScale) askZero() {
+	c.mu.Lock()
+	c.zeroAt = time.Now()
+	c.mu.Unlock()
+}
+
+// takeZero tells, once, whether a recent request to zero is waiting.
+func (c *stationScale) takeZero() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	asked := !c.zeroAt.IsZero() && time.Since(c.zeroAt) < 30*time.Second
+	c.zeroAt = time.Time{}
+	return asked
+}
+
+func (s *Server) handleStationZero(w http.ResponseWriter, r *http.Request) {
+	if s.scale.get() == nil {
+		fail(w, http.StatusConflict, "the station is not reporting its scale")
+		return
+	}
+	s.scale.askZero()
+	writeJSON(w, http.StatusOK, map[string]bool{"zero": true})
 }
 
 const scaleTimeout = 15 * time.Second
@@ -93,11 +121,12 @@ func (s *Server) handleStationWeight(w http.ResponseWriter, r *http.Request) {
 	}
 	g := int(math.Round(*req.WeightG))
 	s.scale.set(g)
-	writeJSON(w, http.StatusOK, map[string]int{"weight_g": g})
+	writeJSON(w, http.StatusOK, map[string]any{"weight_g": g, "zero": s.scale.takeZero()})
 }
 
 type Kiosk struct {
-	Scan        *ScanResult `json:"scan"` // the last scan, with the roll as it is now; null before the first
+	Scan        *ScanResult `json:"scan"`    // the last scan, with the roll as it is now; null before the first
+	Version     string      `json:"version"` // the server's; the page reloads itself when this changes
 	Mode        string      `json:"mode"`
 	ScaleG      *int        `json:"scale_g"` // what is on the station's scale now; null when the station is not reporting
 	States      []State     `json:"states"`
@@ -110,7 +139,7 @@ type Kiosk struct {
 }
 
 func (s *Server) handleKiosk(w http.ResponseWriter, r *http.Request) {
-	k := Kiosk{Mode: s.mode.get(), ScaleG: s.scale.get()}
+	k := Kiosk{Version: s.version, Mode: s.mode.get(), ScaleG: s.scale.get()}
 	s.mu.Lock()
 	if s.last != nil {
 		scan := *s.last
