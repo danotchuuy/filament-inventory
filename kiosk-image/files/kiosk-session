@@ -16,4 +16,8 @@ until curl -fsS -m 5 -o /dev/null "$KIOSK_URL"; do
   sleep 3
 done
 /usr/local/bin/kiosk-screen &
+if [ "${KIOSK_POINTER:-0}" != 1 ]; then
+  # no mouse pointer: a theme in which every pointer is transparent
+  /usr/local/bin/kiosk-cursor "$HOME/.icons/kiosk-blank" && export XCURSOR_THEME=kiosk-blank XCURSOR_SIZE=24
+fi
 exec cage -d -s -- /usr/local/bin/kiosk-browser

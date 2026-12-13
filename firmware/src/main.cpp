@@ -31,7 +31,7 @@
 #define STATUS_LED_PIN 48
 #endif
 #ifndef TFT_ROTATION
-#define TFT_ROTATION 1
+#define TFT_ROTATION 3
 #endif
 
 // Sectors 0-4 hold every field the server reads.

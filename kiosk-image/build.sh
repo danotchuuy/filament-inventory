@@ -47,7 +47,7 @@ sudo mount "${LOOP}p1" "$MNT/boot/firmware"
 
 F=$HERE/files
 sudo install -m 755 "$F/kiosk-config" "$MNT/usr/local/sbin/"
-sudo install -m 755 "$F/kiosk-session" "$F/kiosk-browser" "$F/kiosk-screen" "$MNT/usr/local/bin/"
+sudo install -m 755 "$F/kiosk-session" "$F/kiosk-browser" "$F/kiosk-screen" "$F/kiosk-cursor" "$MNT/usr/local/bin/"
 sudo install -m 644 "$F/kiosk-config.service" "$MNT/etc/systemd/system/"
 sed "s|@URL@|$URL|" "$F/kiosk.txt" | sudo tee "$MNT/boot/firmware/kiosk.txt" >/dev/null
 sudo sed -i '1s/ rootwait/ rootwait quiet loglevel=3 vt.global_cursor_default=0/' "$MNT/boot/firmware/cmdline.txt"

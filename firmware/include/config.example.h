@@ -34,7 +34,7 @@
 #define PIN_TFT_BL 14 // backlight; -1 if your display has no BL pin
 // Which way up the picture is. 1: the display's header is on the left as you
 // read it (how the enclosure's cover holds it); 3: on the right.
-#define TFT_ROTATION 1
+#define TFT_ROTATION 3
 
 // Rotary encoder (EC11 type), common pin to GND. Turning it after a scan
 // picks the roll's state; its push switch confirms. With nothing on the

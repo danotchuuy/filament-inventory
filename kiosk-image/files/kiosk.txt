@@ -19,6 +19,9 @@ rotate=0
 # the official touch display; an HDMI monitor stays on.
 screen_off=10
 
+# The mouse pointer is hidden, which suits a touch screen. 1 shows it.
+pointer=0
+
 # Time zone for the clock, such as America/Chicago. Blank leaves it at UTC.
 timezone=
 
