@@ -589,6 +589,9 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   ensureWifi();
+  beep(1800, 80); // start-up chirp: two rising notes
+  delay(110);
+  beep(2600, 120);
   logf("start: reader %s, scale %s\n", nfcOk ? "found" : "not found", scale.is_ready() ? "answering" : "silent");
   if (!nfcOk) {
     message("Reader", ST77XX_RED, "PN532 not found", "Check wiring and its I2C switches");
