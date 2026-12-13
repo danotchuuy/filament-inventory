@@ -572,8 +572,26 @@ func (s *Store) adoptUnscanned(t *bambu.Tag) (int64, error) {
 	var id int64
 	err := sql.ErrNoRows
 	if t.VariantID != "" {
-		err = s.db.QueryRow(`SELECT id FROM spools WHERE unscanned = 1 AND archived = 0 AND variant_id <> ''
-			AND UPPER(variant_id) = UPPER(?) ORDER BY id LIMIT 1`, t.VariantID).Scan(&id)
+		// Compared here and not in SQL: the tag may pad the code with a zero.
+		rows, qerr := s.db.Query(`SELECT id, variant_id FROM spools WHERE unscanned = 1 AND archived = 0 AND variant_id <> '' ORDER BY id`)
+		if qerr != nil {
+			return 0, qerr
+		}
+		for rows.Next() {
+			var rid int64
+			var code string
+			if qerr = rows.Scan(&rid, &code); qerr != nil {
+				break
+			}
+			if sameCode(code, t.VariantID) {
+				id, err = rid, nil
+				break
+			}
+		}
+		rows.Close()
+		if qerr != nil {
+			return 0, qerr
+		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		var colours int

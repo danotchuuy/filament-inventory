@@ -137,7 +137,7 @@ func addIncoming(req *Requirement, orders []Order) {
 			if it.Pending <= 0 || it.Box {
 				continue // nobody knows what is in a box until it is scanned
 			}
-			exact := req.Kit != nil && req.Kit.Code != "" && strings.EqualFold(it.Code, req.Kit.Code)
+			exact := req.Kit != nil && sameCode(it.Code, req.Kit.Code)
 			if !exact {
 				if req.Kit != nil && it.Code != "" {
 					continue // both sides have a code and they differ
@@ -181,7 +181,7 @@ func typeMatches(sp *Spool, typ string) bool {
 }
 
 func hasCode(sp *Spool, code string) bool {
-	return code != "" && strings.EqualFold(sp.VariantID, code)
+	return sameCode(sp.VariantID, code) // the tag may pad the code with a zero where the kit list does not
 }
 
 // rollStatus says how well a set of rolls of one filament covers grams.
@@ -622,7 +622,7 @@ func (s *Server) handleMakerworld(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, o := range orders {
 			for _, it := range o.Items {
-				if k.Code != "" && strings.EqualFold(it.Code, k.Code) {
+				if sameCode(it.Code, k.Code) {
 					e.IncomingRolls += it.Pending
 				}
 			}

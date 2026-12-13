@@ -1009,3 +1009,10 @@ func TestSetColour(t *testing.T) {
 		t.Errorf("bad colour: %d", code)
 	}
 }
+
+// A roll whose tag pads its code is still the kit's own filament.
+func TestKitCodePadding(t *testing.T) {
+	if !hasCode(&Spool{VariantID: "A00-D03"}, "A00-D3") || hasCode(&Spool{VariantID: "A00-D03"}, "A01-D3") || hasCode(&Spool{}, "") {
+		t.Error("hasCode does not treat A00-D03 as A00-D3, or matches too much")
+	}
+}
