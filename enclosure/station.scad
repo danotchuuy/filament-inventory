@@ -70,7 +70,7 @@ esp_x = 62;        // board centre line; USB end sits against the back wall
 usb_w = 24;        // back wall opening, wide enough for two ports
 usb_h = 9;
 usb_z = 11.5;      // floor to port centre, with the board standing on its pins
-cradle_h = 5;
+cradle_h = 6;
 
 /* [ESP32-S3 expansion board: 44-pin "1 into 2" breakout with DC jack] */
 // The board is too large to sit under the platform, so the front bay is made
@@ -91,6 +91,15 @@ exp_port_z = 28;    // top of that opening
 /* [HX711 board] */
 hx_w = 34;
 hx_d = 21;
+// Its two mounting holes are at the end with the four output pins (GND, DT,
+// SCK, VCC), measured from a seller's photograph scaled to the board's size.
+// The board goes in with its parts up and that end towards the ESP32.
+hx_hole_end = 5.0;    // hole centres from the output end
+hx_hole_back = 3.2;   // the back hole's centre from the back long edge
+hx_hole_pitch = 15.5; // between the two holes
+hx_hole_d = 1.9;      // an M2 screw cuts its own thread in this
+hx_post_d = 4.5;
+hx_post_h = 3;        // room under the board for its solder joints
 // With the expansion board in the front bay the amplifier sits there too, at
 // the back left, beside a second wire pass that lets the load cell's leads in.
 hx_x = exp_board ? -28 : -58;
@@ -194,6 +203,17 @@ module reader_pedestal() {
 module exp_holes() {
   for (sx = [-1, 1], sy = [-1, 1]) translate([exp_x + sx * exp_pitch_x / 2, exp_y + sy * exp_pitch_y / 2, 0]) children();
 }
+// Where the amplifier's two holes are, with the output end towards +x.
+module hx_holes() {
+  for (dy = [0, hx_hole_pitch]) translate([hx_x + hx_w / 2 - hx_hole_end, hx_y + hx_d / 2 - hx_hole_back - dy, 0]) children();
+}
+// Two posts under the holes, and a ledge under the board's other end so that
+// it sits level.
+module hx_posts() {
+  hx_holes() cylinder(d = hx_post_d, h = floor_t + hx_post_h);
+  translate([hx_x - hx_w / 2 - 0.3, hx_y - hx_d / 2 - 0.3, 0]) cube([1.5, hx_d + 0.6, floor_t + hx_post_h]);
+}
+
 module exp_posts() { exp_holes() cylinder(d = exp_post_d, h = floor_t + exp_post_h); }
 
 module cradle(x0, y0, w, d, open_back = false) {
@@ -218,6 +238,7 @@ module base() {
       reader_pedestal();
       if (!exp_board) cradle(esp_x - esp_w / 2 - 0.5, esp_y1 - esp_l - 0.5, esp_w + 1, esp_l + 0.5, open_back = true);
       cradle(hx_x - hx_w / 2 - 0.3, hx_y - hx_d / 2 - 0.3, hx_w + 0.6, hx_d + 0.6);
+      hx_posts();
     }
     // grooves the cover's ridges click into
     snaps(zone / 2 - wall, snap_len + 1, snap_hh + 0.3, snap_in + 0.2);
@@ -231,6 +252,8 @@ module base() {
       cylinder(d = lc_bolt_d, h = z_bar0 + 2);
       cylinder(d = lc_head_d, h = lc_head_h + 1);
     }
+    // screw holes in the amplifier's posts, stopping short of the underside
+    hx_holes() translate([0, 0, 1.2]) cylinder(d = hx_hole_d, h = 100);
     if (exp_board) {
       // screw holes in the posts, stopping short of the underside
       exp_holes() translate([0, 0, 1]) cylinder(d = exp_hole_d, h = 100);
