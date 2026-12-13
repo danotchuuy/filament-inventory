@@ -991,3 +991,21 @@ func TestPaddedCodeMatchesLine(t *testing.T) {
 		t.Errorf("padded code: %q, cost %v, %s", res.Spool.ColorName, res.Spool.CostCents, res.Spool.Form)
 	}
 }
+
+func TestSetColour(t *testing.T) {
+	c := newClient(t)
+	a := c.sim(uidA, 1250)
+	path := fmt.Sprintf("/api/spools/%d", a.Spool.ID)
+	if code := c.do("PATCH", path, map[string]any{"color_hex": "#951E23"}, nil); code != 200 {
+		t.Fatalf("set colour: %d", code)
+	}
+	var got struct {
+		Spool Spool `json:"spool"`
+	}
+	if c.do("GET", path, nil, &got); got.Spool.ColorHex != "951e23ff" {
+		t.Errorf("colour is %q", got.Spool.ColorHex)
+	}
+	if code := c.do("PATCH", path, map[string]any{"color_hex": "red"}, nil); code != 400 {
+		t.Errorf("bad colour: %d", code)
+	}
+}

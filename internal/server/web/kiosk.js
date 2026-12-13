@@ -3,7 +3,8 @@
 // type, with the mode and the roll's state set by touch.
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const css = hex => /^[0-9a-f]{6,8}$/i.test(hex || '') ? '#' + hex : 'transparent';
+const css = hex => !/^[0-9a-f]{6,8}$/i.test(hex || '') ? 'transparent'
+  : hex.length === 8 && parseInt(hex.slice(6), 16) < 0x80 && parseInt(hex.slice(0, 6), 16) === 0 ? 'repeating-conic-gradient(#c3cad3 0% 25%, #f4f6f8 0% 50%) 50% / 14px 14px' : '#' + hex;
 
 const SHOW_MS = 3 * 60 * 1000; // how long a result stays up after the scan or the last touch
 let data = null, drawn = '', dismissedAt = '', touchedAt = 0;

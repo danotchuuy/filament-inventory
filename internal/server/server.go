@@ -520,6 +520,7 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ColorName     *string         `json:"color_name"`
+		ColorHex      *string         `json:"color_hex"` // RRGGBB or RRGGBBAA, for a roll whose tag gave none or the wrong one
 		Note          *string         `json:"note"`
 		Form          *string         `json:"form"`
 		Archived      *bool           `json:"archived"`
@@ -540,6 +541,17 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 	do := func(q string, args ...any) { errs = append(errs, s.store.Exec(q, append(args, now(), id)...)) }
 	if req.ColorName != nil {
 		do(`UPDATE spools SET color_name=?, updated_at=? WHERE id=?`, strings.TrimSpace(*req.ColorName))
+	}
+	if req.ColorHex != nil {
+		c := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(*req.ColorHex), "#"))
+		if len(c) == 6 {
+			c += "ff"
+		}
+		if b, err := hex.DecodeString(c); err != nil || len(b) != 4 {
+			fail(w, http.StatusBadRequest, "color_hex must be RRGGBB or RRGGBBAA")
+			return
+		}
+		do(`UPDATE spools SET color_hex=?, updated_at=? WHERE id=?`, c)
 	}
 	if req.Note != nil {
 		do(`UPDATE spools SET note=?, updated_at=? WHERE id=?`, *req.Note)

@@ -4,9 +4,13 @@ const main = $('#main'), dlg = $('#dlg');
 
 // Tag strings and user notes are untrusted: everything goes through esc().
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const css = hex => /^[0-9a-f]{6,8}$/i.test(hex || '') ? '#' + hex : 'transparent';
+// A colour for a CSS background. A clear filament (little or no alpha) is
+// drawn as a pale checker so that it does not look like a missing colour.
+const CLEAR = 'repeating-conic-gradient(#c3cad3 0% 25%, #f4f6f8 0% 50%) 50% / 14px 14px';
+const css = hex => !/^[0-9a-f]{6,8}$/i.test(hex || '') ? 'transparent'
+  : hex.length === 8 && parseInt(hex.slice(6), 16) < 0x80 && parseInt(hex.slice(0, 6), 16) === 0 ? CLEAR : '#' + hex;
 // Whether a colour is dark enough to need light text on it.
-const dark = hex => { const n = parseInt((hex || '').slice(0, 6), 16); return !isNaN(n) && (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) < 140; };
+const dark = hex => { if (css(hex) === CLEAR) return false; const n = parseInt((hex || '').slice(0, 6), 16); return !isNaN(n) && (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) < 140; };
 const sw = sp => `<span class="sw" style="background:${css(sp.color_hex)}"></span>`;
 const name = sp => `${esc(sp.detail)} <span class="muted">${esc(sp.color_name)}</span>`;
 const grams = sp => sp.remaining_g == null ? '<span class="muted">not weighed</span>'
@@ -108,6 +112,7 @@ async function spoolDialog(id) {
     <div class="row">
       <label>State <select id="d-state"><option value="">Not set</option>${states.map(t => `<option value="${t.id}" ${t.id === s.state_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
       <label>Colour name <input id="d-color" value="${esc(s.color_name)}"></label>
+      <label>Colour <input id="d-hex" type="color" value="#${/^[0-9a-f]{6}/i.test(s.color_hex) ? esc(s.color_hex.slice(0, 6)) : '808080'}"></label>
       <label>Scale reading (g) <input id="d-gross" type="number" min="0" style="width:110px" value="${s.gross_g ?? ''}"></label>
       <label>Empty weight (g) <input id="d-tare" type="number" min="0" style="width:110px" placeholder="${s.tare_g}" value="${s.tare_override_g ?? ''}"></label>
     </div>
@@ -132,8 +137,10 @@ async function spoolDialog(id) {
       `<tr><td class="muted">${esc(when(w.at))}</td><td class="num">${w.gross_g} g on the scale</td></tr>`).join('')}</table>` : ''}`;
   const done = async msg => { toast(msg); dlg.close(); await route(); };
   $('#d-close').onclick = () => dlg.close();
+  $('#d-hex').oninput = e => { e.target.dataset.touched = '1'; };
   $('#d-save').onclick = guard(async () => {
     const patch = { color_name: $('#d-color').value, note: $('#d-note').value };
+    if ($('#d-hex').value.slice(1).toLowerCase() !== (s.color_hex || '').slice(0, 6).toLowerCase() && $('#d-hex').dataset.touched) patch.color_hex = $('#d-hex').value.slice(1);
     const g = $('#d-gross').value, t = $('#d-tare').value;
     if (g !== '' && Number(g) !== s.gross_g) patch.gross_g = Number(g);
     if ((t === '' ? null : Number(t)) !== s.tare_override_g) patch.tare_override_g = t === '' ? null : Number(t);
