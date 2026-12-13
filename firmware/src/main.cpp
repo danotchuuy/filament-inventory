@@ -26,6 +26,10 @@
 #include "config.h"
 
 // 3: the display's header is on the left as you read it; 1: on the right.
+// The RGB light on the dev board: GPIO 48 on most, 38 on the v1.1 board.
+#ifndef STATUS_LED_PIN
+#define STATUS_LED_PIN 48
+#endif
 #ifndef TFT_ROTATION
 #define TFT_ROTATION 3
 #endif
@@ -64,6 +68,18 @@ static const int8_t MODE_CHECKOUT = -1, MODE_NORMAL = 0, MODE_RECEIVE = 1;
 static int8_t mode = MODE_NORMAL;
 static bool emptyOffered = false; // the last result was an empty roll: a press archives it
 static uint32_t modeTouched = 0;
+
+// The board's own RGB light: blue while busy, green for a good scan, amber
+// or red for trouble, and a dim colour for the mode while idle.
+static void led(uint8_t r, uint8_t g, uint8_t b) {
+#if STATUS_LED_PIN >= 0
+  static uint32_t shown = 0xff000000;
+  uint32_t want = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+  if (want == shown) return;
+  shown = want;
+  rgbLedWrite(STATUS_LED_PIN, r, g, b);
+#endif
+}
 
 static void beep(uint16_t hz, uint16_t ms) {
 #if PIN_BUZZER >= 0
@@ -104,6 +120,10 @@ static void header(const char *title, uint16_t color) {
 
 static void message(const char *title, uint16_t color, const String &l1, const String &l2 = "") {
   header(title, color);
+  if (color == ST77XX_RED) led(40, 0, 0);
+  else if (color == ST77XX_ORANGE) led(40, 14, 0);
+  else if (color == ST77XX_GREEN) led(0, 40, 0);
+  else led(0, 0, 40);
   tft.setTextColor(FG);
   tft.setTextSize(2);
   tft.setTextWrap(true);
@@ -121,6 +141,10 @@ static void drawIdle(float grams) {
   // read on the way to the rack.
   if (showingResult && millis() - resultAt < 60000) return;
   showingResult = false;
+  if (WiFi.status() != WL_CONNECTED) led(10, 0, 0);
+  else if (mode == MODE_RECEIVE) led(8, 0, 10);
+  else if (mode == MODE_CHECKOUT) led(10, 7, 0);
+  else led(0, 5, 0);
   if (idleDirty) {
     if (mode == MODE_RECEIVE) {
       header("Receiving shipment", ST77XX_ORANGE);
@@ -161,6 +185,7 @@ static uint16_t parseColor(const char *hex) {
 }
 
 static void drawResult(JsonDocument &doc) {
+  led(0, 40, 0);
   JsonObject sp = doc["spool"];
   JsonObject loc = sp["loc"];
   bool placed = !loc.isNull();

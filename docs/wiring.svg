@@ -13,11 +13,11 @@
 <text x="260" y="137" text-anchor="end" fill="#24292f">SCL</text>
 <line x1="270" y1="132" x2="470" y2="132" stroke="#1f6feb" stroke-width="2.5"/>
 <circle cx="270" cy="132" r="4" fill="#1f6feb"/><circle cx="470" cy="132" r="4" fill="#1f6feb"/>
-<text x="480" y="137" fill="#1f6feb" font-weight="bold">GPIO 9</text>
+<text x="480" y="137" fill="#1f6feb" font-weight="bold">GPIO 7</text>
 <text x="260" y="167" text-anchor="end" fill="#24292f">SDA</text>
 <line x1="270" y1="162" x2="470" y2="162" stroke="#1f6feb" stroke-width="2.5"/>
 <circle cx="270" cy="162" r="4" fill="#1f6feb"/><circle cx="470" cy="162" r="4" fill="#1f6feb"/>
-<text x="480" y="167" fill="#1f6feb" font-weight="bold">GPIO 8</text>
+<text x="480" y="167" fill="#1f6feb" font-weight="bold">GPIO 6</text>
 <text x="260" y="197" text-anchor="end" fill="#24292f">VCC</text>
 <line x1="270" y1="192" x2="470" y2="192" stroke="#d1242f" stroke-width="2.5"/>
 <circle cx="270" cy="192" r="4" fill="#d1242f"/><circle cx="470" cy="192" r="4" fill="#d1242f"/>
@@ -68,7 +68,7 @@
 <text x="480" y="787" fill="#24292f" font-weight="bold">GND</text>
 <rect x="890" y="70" width="210" height="284" rx="8" fill="#f6f8fa" stroke="#24292f" stroke-width="2"/>
 <text x="995.0" y="92" text-anchor="middle" font-weight="bold" fill="#24292f">2&#8243; ST7789 display</text>
-<text x="995.0" y="108" text-anchor="middle" font-size="11" fill="#57606a">GMT020-02; check your pin order</text>
+<text x="995.0" y="108" text-anchor="middle" font-size="11" fill="#57606a">pins in header order</text>
 <text x="900" y="137" fill="#24292f">GND</text>
 <line x1="690" y1="132" x2="890" y2="132" stroke="#24292f" stroke-width="2.5"/>
 <circle cx="890" cy="132" r="4" fill="#24292f"/><circle cx="690" cy="132" r="4" fill="#24292f"/>
@@ -80,27 +80,27 @@
 <text x="900" y="197" fill="#24292f">SCL</text>
 <line x1="690" y1="192" x2="890" y2="192" stroke="#1f6feb" stroke-width="2.5"/>
 <circle cx="890" cy="192" r="4" fill="#1f6feb"/><circle cx="690" cy="192" r="4" fill="#1f6feb"/>
-<text x="680" y="197" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 12</text>
+<text x="680" y="197" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 9</text>
 <text x="900" y="227" fill="#24292f">SDA</text>
 <line x1="690" y1="222" x2="890" y2="222" stroke="#1f6feb" stroke-width="2.5"/>
 <circle cx="890" cy="222" r="4" fill="#1f6feb"/><circle cx="690" cy="222" r="4" fill="#1f6feb"/>
-<text x="680" y="227" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 11</text>
+<text x="680" y="227" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 10</text>
 <text x="900" y="257" fill="#24292f">RST</text>
 <line x1="690" y1="252" x2="890" y2="252" stroke="#1f6feb" stroke-width="2.5"/>
 <circle cx="890" cy="252" r="4" fill="#1f6feb"/><circle cx="690" cy="252" r="4" fill="#1f6feb"/>
-<text x="680" y="257" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 14</text>
+<text x="680" y="257" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 11</text>
 <text x="900" y="287" fill="#24292f">DC</text>
 <line x1="690" y1="282" x2="890" y2="282" stroke="#1f6feb" stroke-width="2.5"/>
 <circle cx="890" cy="282" r="4" fill="#1f6feb"/><circle cx="690" cy="282" r="4" fill="#1f6feb"/>
-<text x="680" y="287" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 13</text>
+<text x="680" y="287" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 12</text>
 <text x="900" y="317" fill="#24292f">CS</text>
 <line x1="690" y1="312" x2="890" y2="312" stroke="#1f6feb" stroke-width="2.5"/>
 <circle cx="890" cy="312" r="4" fill="#1f6feb"/><circle cx="690" cy="312" r="4" fill="#1f6feb"/>
-<text x="680" y="317" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 10</text>
+<text x="680" y="317" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 13</text>
 <text x="900" y="347" fill="#24292f">BL</text>
 <line x1="690" y1="342" x2="890" y2="342" stroke="#1f6feb" stroke-width="2.5"/>
 <circle cx="890" cy="342" r="4" fill="#1f6feb"/><circle cx="690" cy="342" r="4" fill="#1f6feb"/>
-<text x="680" y="347" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 21</text>
+<text x="680" y="347" text-anchor="end" fill="#1f6feb" font-weight="bold">GPIO 14</text>
 <rect x="890" y="390" width="210" height="194" rx="8" fill="#f6f8fa" stroke="#24292f" stroke-width="2"/>
 <text x="995.0" y="412" text-anchor="middle" font-weight="bold" fill="#24292f">EC11 rotary encoder</text>
 <text x="995.0" y="428" text-anchor="middle" font-size="11" fill="#57606a">bare 5-pin part</text>
@@ -138,5 +138,5 @@
 <line x1="290" y1="858" x2="330" y2="858" stroke="#24292f" stroke-width="2.5"/><text x="338" y="863" fill="#24292f">ground</text>
 <text x="420" y="848" font-size="12" fill="#57606a">On the expansion board every GPIO has its own S (signal), V and G pins: take each part's power from any V and G.</text>
 <text x="420" y="866" font-size="12" fill="#d1242f">If the board has a jumper choosing 3.3 V or 5 V for the V pins, set it to 3.3 V: the display is a 3.3 V part.</text>
-<text x="420" y="884" font-size="12" fill="#57606a">No resistors are needed: the firmware turns on the ESP32's pull-ups for the encoder.</text>
+<text x="420" y="884" font-size="12" fill="#57606a">GPIO 9 to 14 sit side by side, so the display's six signal wires plug straight across as one ribbon.</text>
 </svg>

@@ -16,20 +16,22 @@
 #define MIN_WEIGHT_G 30.0f
 
 // ---- Pins (ESP32-S3-DevKitC-1) ----
-#define PIN_I2C_SDA 8 // PN532 SDA
-#define PIN_I2C_SCL 9 // PN532 SCL
-#define PIN_PN532_IRQ 6 // not read; the wire is optional
-#define PIN_PN532_RST 7 // pulsed at start-up; the wire is optional
+#define PIN_I2C_SDA 6 // PN532 SDA
+#define PIN_I2C_SCL 7 // PN532 SCL
+#define PIN_PN532_IRQ 1 // not read; the wire is optional
+#define PIN_PN532_RST 2 // pulsed at start-up; the wire is optional
 
 #define PIN_HX711_DOUT 4
 #define PIN_HX711_SCK 5
 
-#define PIN_TFT_SCK 12
-#define PIN_TFT_MOSI 11
-#define PIN_TFT_CS 10
-#define PIN_TFT_DC 13
-#define PIN_TFT_RST 14
-#define PIN_TFT_BL 21 // backlight; -1 if your display has no BL pin
+// The display's six signals are on six neighbouring pins, in the order of its
+// header (SCL, SDA, RST, DC, CS, BL), so one ribbon plugs straight across.
+#define PIN_TFT_SCK 9
+#define PIN_TFT_MOSI 10
+#define PIN_TFT_CS 13
+#define PIN_TFT_DC 12
+#define PIN_TFT_RST 11
+#define PIN_TFT_BL 14 // backlight; -1 if your display has no BL pin
 // Which way up the picture is. 3: the display's header is on the left as you
 // read it (how the enclosure's cover holds it); 1: on the right.
 #define TFT_ROTATION 3
@@ -40,6 +42,12 @@
 #define PIN_ENC_A 16  // CLK
 #define PIN_ENC_B 17  // DT
 #define PIN_BUTTON 15 // SW
+
+// The RGB light on the dev board shows the station's state: dim green when
+// idle, blue while busy, green for a good scan, amber or red for trouble,
+// purple while receiving a shipment, yellow while checking rolls out.
+// GPIO 48 on most boards, 38 on the v1.1 board; -1 to leave it off.
+#define STATUS_LED_PIN 48
 
 // Passive piezo buzzer, other leg to GND. -1 if you have none.
 #define PIN_BUZZER 18

@@ -106,10 +106,9 @@ This follows the layout Bambu Lab printers have used so far. It has been tried a
 
 | Signal | ESP32-S3 pin |
 | --- | --- |
-| PN532 SDA / SCL | 8 / 9 |
+| PN532 SDA / SCL | 6 / 7 |
 | HX711 DOUT / SCK | 4 / 5 |
-| Display SCL (clock) / SDA (data) | 12 / 11 |
-| Display CS / DC / RST / BL | 10 / 13 / 14 / 21 |
+| Display SCL / SDA / RST / DC / CS / BL | 9 / 10 / 11 / 12 / 13 / 14 |
 | Rotary encoder CLK / DT / SW (common pins to GND) | 16 / 17 / 15 |
 | Piezo buzzer + (other leg to GND) | 18 |
 
@@ -117,7 +116,11 @@ The encoder is wired as a bare 5-pin EC11: the three pins on one side are A, C (
 
 Power everything from 3V3 and GND. All pins are set in `firmware/include/config.h`.
 
-The reader needs only the four wires of its I2C header. Its IRQ and RSTO pins can stay unconnected: the firmware pulses GPIO 7 as a reset at start-up if you do wire RSTO there, and never reads IRQ. Some versions of the display board have no backlight pin (BL), since their backlight is always on; for those, leave GPIO 21 free or set `PIN_TFT_BL` to -1.
+The reader needs only the four wires of its I2C header. Its IRQ and RSTO pins can stay unconnected: the firmware pulses GPIO 2 as a reset at start-up if you do wire RSTO there, and never reads IRQ. Some versions of the display board have no backlight pin (BL), since their backlight is always on; for those, leave GPIO 14 free or set `PIN_TFT_BL` to -1.
+
+The display's six signals are on GPIO 9 to 14, which sit side by side on the board, in the order of the display's header (GND, VCC, SCL, SDA, RST, DC, CS, BL). A ribbon cable from the display therefore plugs its six signal wires straight onto those pins; only the GND and VCC wires go elsewhere, to any G and V pins.
+
+The RGB light on the dev board shows the station's state: dim green when idle, blue while busy, green for a good scan, amber or red for trouble (dim red when idle means no WiFi), purple while receiving a shipment and yellow while checking rolls out. It is on GPIO 48 on most boards and 38 on the v1.1 board (`STATUS_LED_PIN`).
 
 On the 44-pin expansion board each GPIO has its own signal, V and G pins, so every part can take its power beside its signal pins. If the board has a jumper choosing 3.3 V or 5 V for the V pins, set it to 3.3 V.
 
