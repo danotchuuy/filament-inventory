@@ -109,7 +109,7 @@ This follows the layout Bambu Lab printers have used so far. It has been tried a
 | PN532 SDA / SCL | 8 / 9 |
 | HX711 DOUT / SCK | 4 / 5 |
 | Display SCL (clock) / SDA (data) | 12 / 11 |
-| Display CS / DC / RST | 10 / 13 / 14 |
+| Display CS / DC / RST / BL | 10 / 13 / 14 / 21 |
 | Rotary encoder CLK / DT / SW (common pins to GND) | 16 / 17 / 15 |
 | Piezo buzzer + (other leg to GND) | 18 |
 
@@ -117,7 +117,7 @@ The encoder is wired as a bare 5-pin EC11: the three pins on one side are A, C (
 
 Power everything from 3V3 and GND. All pins are set in `firmware/include/config.h`.
 
-The reader needs only the four wires of its I2C header. Its IRQ and RSTO pins can stay unconnected: the firmware pulses GPIO 7 as a reset at start-up if you do wire RSTO there, and never reads IRQ. The GMT020-02 display has no backlight pin, since its backlight is always on; for a display that has one (BL or LED), wire it to GPIO 21 and set `PIN_TFT_BL` to 21.
+The reader needs only the four wires of its I2C header. Its IRQ and RSTO pins can stay unconnected: the firmware pulses GPIO 7 as a reset at start-up if you do wire RSTO there, and never reads IRQ. Some versions of the display board have no backlight pin (BL), since their backlight is always on; for those, leave GPIO 21 free or set `PIN_TFT_BL` to -1.
 
 On the 44-pin expansion board each GPIO has its own signal, V and G pins, so every part can take its power beside its signal pins. If the board has a jumper choosing 3.3 V or 5 V for the V pins, set it to 3.3 V.
 

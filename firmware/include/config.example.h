@@ -29,7 +29,7 @@
 #define PIN_TFT_CS 10
 #define PIN_TFT_DC 13
 #define PIN_TFT_RST 14
-#define PIN_TFT_BL -1 // backlight pin, for displays that have one (try 21)
+#define PIN_TFT_BL 21 // backlight; -1 if your display has no BL pin
 // Which way up the picture is. 3: the display's header is on the left as you
 // read it (how the enclosure's cover holds it); 1: on the right.
 #define TFT_ROTATION 3
