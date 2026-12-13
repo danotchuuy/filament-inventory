@@ -104,6 +104,12 @@ cover_flat = exp_board ? 20 : 16;    // flat strip at the back, under the spool'
                                      // Behind the peak the cover falls to it at 45 degrees.
 lip_t = 1.6;
 lip_h = 4;
+// The cover snaps on: ridges on its rails click into grooves in the base's
+// side walls. snap_in is how far a ridge reaches into its groove; raise it
+// for a firmer hold, lower it if the cover is too hard to press on.
+snap_in = 0.45;
+snap_len = 10;      // length of each ridge
+snap_hh = 1.2;      // half its height
 disp_x = exp_board ? -45 : -22; // display centre across the cover
 disp_dy = exp_board ? 14 : 0;   // and up the slope from its middle
 // GMT020-02 board: 37 x 62 mm, panel 35.7 x 51.2 mm, visible area 30.6 x 40.8 mm.
@@ -213,6 +219,8 @@ module base() {
       if (!exp_board) cradle(esp_x - esp_w / 2 - 0.5, esp_y1 - esp_l - 0.5, esp_w + 1, esp_l + 0.5, open_back = true);
       cradle(hx_x - hx_w / 2 - 0.3, hx_y - hx_d / 2 - 0.3, hx_w + 0.6, hx_d + 0.6);
     }
+    // grooves the cover's ridges click into
+    snaps(zone / 2 - wall, snap_len + 1, snap_hh + 0.3, snap_in + 0.2);
     // front bay walls are low; the cover stands on them
     translate([-zone, yf - 1, bay_wall_h]) cube([2 * zone, bay_d - wall / 2 + 1, 100]);
     // wire passes through the divider
@@ -267,6 +275,22 @@ module spacer() {
 // Side profile in (y, z). The cover is made to print standing on its front
 // face without supports: behind the peak it falls at 45 degrees, and it has no
 // back wall, since the base's divider closes it there.
+// Where the snaps are: [side (-1 left, 1 right), y]. The right side has only
+// the rear one when the slot for the USB leads takes up the rest of it.
+snap_zc = bay_wall_h - 2.2;
+snap_at = concat([[-1, yb - 10], [-1, yf + 35], [1, yb - 10]], exp_board ? [] : [[1, yf + 35]]);
+// A ridge or groove on the plane x = 0 pointing along +x: a low roof shape
+// whose ends taper, so that it prints without support either way up.
+module snap_shape(len, hh, reach) {
+  hull() {
+    translate([-0.2, -len / 2, -hh]) cube([0.2, len, 2 * hh]);
+    translate([reach - 0.01, -(len / 2 - reach), -0.05]) cube([0.01, len - 2 * reach, 0.1]);
+  }
+}
+module snaps(x, len, hh, reach) {
+  for (s = snap_at) translate([s[0] * x, s[1], snap_zc]) mirror([s[0] < 0 ? 1 : 0, 0, 0]) snap_shape(len, hh, reach);
+}
+
 module cover_profile(ext = 0, back = 0) {
   polygon([[yf, bay_wall_h - ext], [yf, cover_front_z], [slope_y1, slope_top_z],
            [slope_y1 + step_run, cover_back_z], [yb + back, cover_back_z], [yb + back, bay_wall_h - ext]]);
@@ -292,13 +316,13 @@ module disp_holes() {
 
 module cover() {
   rail_x = zone / 2 - wall - fit;      // outer face of the rails
-  rail_y0 = yf + wall + fit;           // their front ends, against the base's front wall
+  rail_y0 = yf + wall + r_in + fit;    // their front ends, just behind the base's rounded inside corners
   z_lip = bay_wall_h - lip_h;
   difference() {
     union() {
       difference() { cover_outer(); cover_cavity(); }
-      // a rail down each side drops inside the base walls and ends against
-      // the base's front wall and its divider, which locates the cover
+      // a rail down each side drops inside the base walls; its back end
+      // meets the divider, and the snaps hold the cover front to back
       difference() {
         intersection() {
           for (sx = [-1, 1]) translate([sx > 0 ? rail_x - lip_t : -zone / 2, rail_y0, z_lip])
@@ -312,6 +336,8 @@ module cover() {
         translate([-zone, 0, 0]) rotate([90, 0, 90]) linear_extrude(2 * zone)
           polygon([[rail_y0 - 1, bay_wall_h], [rail_y0 - 1, z_lip - 1], [rail_y0 + lip_h + 1, z_lip - 1], [rail_y0, bay_wall_h]]);
       }
+      // ridges that click into the base's walls
+      snaps(rail_x, snap_len, snap_hh, fit + snap_in);
       // standoffs the display board screws to
       intersection() {
         disp_holes() translate([0, 0, -cover_t - disp_post_h]) cylinder(d = disp_post_d, h = disp_post_h + 0.5);
@@ -335,6 +361,7 @@ if (part == "base") base();
 else if (part == "platform") platform();
 else if (part == "spacer") spacer();
 else if (part == "cover") translate([0, 0, -yf]) rotate([90, 0, 0]) cover(); // as printed: on its front face
+else if (part == "overlap") intersection() { base(); cover(); } // a check: only the snap ridges should show
 else {
   color("silver") base();
   color("dimgray") translate([-lc_len / 2, -lc_w / 2, z_bar0]) cube([lc_len, lc_w, lc_h]); // load cell
