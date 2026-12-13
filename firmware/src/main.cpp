@@ -69,6 +69,20 @@ static int8_t mode = MODE_NORMAL;
 static bool emptyOffered = false; // the last result was an empty roll: a press archives it
 static uint32_t modeTouched = 0;
 
+// Start-up reports go to both of the board's USB ports: its own (Serial) and
+// the one behind the serial chip (Serial0).
+static void logf(const char *fmt, ...) {
+  char line[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  Serial.print(line);
+#if ARDUINO_USB_CDC_ON_BOOT
+  Serial0.print(line);
+#endif
+}
+
 // The board's own RGB light: blue while busy, green for a good scan, amber
 // or red for trouble, and a dim colour for the mode while idle.
 static void led(uint8_t r, uint8_t g, uint8_t b) {
@@ -428,9 +442,9 @@ static void ensureWifi() {
   uint32_t start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) delay(200);
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("wifi: connected to %s as %s, %d dBm\n", WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    logf("wifi: connected to %s as %s, %d dBm\n", WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI());
   } else {
-    Serial.printf("wifi: not connected to %s, status %d\n", WIFI_SSID, (int)WiFi.status());
+    logf("wifi: not connected to %s, status %d\n", WIFI_SSID, (int)WiFi.status());
   }
 }
 
@@ -543,6 +557,9 @@ static long chooseState(int32_t firstMove) {
 
 void setup() {
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+  Serial0.begin(115200);
+#endif
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   pinMode(PIN_ENC_A, INPUT_PULLUP);
   pinMode(PIN_ENC_B, INPUT_PULLUP);
@@ -570,7 +587,7 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   ensureWifi();
-  Serial.printf("start: reader %s, scale %s\n", nfcOk ? "found" : "not found", scale.is_ready() ? "answering" : "silent");
+  logf("start: reader %s, scale %s\n", nfcOk ? "found" : "not found", scale.is_ready() ? "answering" : "silent");
   if (!nfcOk) {
     message("Reader", ST77XX_RED, "PN532 not found", "Check wiring and its I2C switches");
     delay(5000);
