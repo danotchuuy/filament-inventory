@@ -23,7 +23,7 @@ corner_r = 6;
 zone = 170;        // outer width, and depth of the part under the platform
 exp_board = true;  // the ESP32 sits on its 83 mm square expansion board, in the
                    // front bay; false: bare dev board in a cradle under the platform
-bay_d = exp_board ? 112 : 70; // outer depth of the front bay under the cover
+bay_d = exp_board ? 120 : 70; // outer depth of the front bay under the cover
 bay_wall_h = 10;   // height of the base walls around the front bay
 fit = 0.25;        // clearance between mating printed parts
 
@@ -96,7 +96,8 @@ hx_y = -70;
 cover_t = 2;
 cover_front_z = exp_board ? 38 : 14; // top of the cover at its front edge
 cover_peak_z = exp_board ? 56 : 0;   // top of the slope; 0: level with the flat strip
-cover_flat = exp_board ? 18 : 16;    // flat strip at the back, under the spool's overhang
+cover_flat = exp_board ? 26 : 16;    // flat strip at the back, under the spool's overhang;
+                                     // the tall part starts 12 mm clear of a 200 mm spool
 lip_t = 1.6;
 lip_h = 4;
 disp_x = exp_board ? -45 : -22; // display centre across the cover
@@ -149,6 +150,7 @@ slope_a = atan2(slope_top_z - cover_front_z, slope_y1 - yf);
 slope_ym = (yf + slope_y1) / 2;
 slope_zm = (cover_front_z + slope_top_z) / 2;
 
+echo(str("Tall part of the cover clears a 200 mm spool by ", -100 - slope_y1, " mm"));
 echo(str("Base footprint: ", zone, " x ", depth, " mm, platform top at z = ", z_plate0 + plate_t));
 
 module rr2(w, d, r) { offset(r) square([w - 2 * r, d - 2 * r], center = true); }
