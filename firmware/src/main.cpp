@@ -25,13 +25,13 @@
 
 #include "config.h"
 
-// 3: the display's header is on the left as you read it; 1: on the right.
+// 1: the display's header is on the left as you read it; 3: on the right.
 // The RGB light on the dev board: GPIO 48 on most, 38 on the v1.1 board.
 #ifndef STATUS_LED_PIN
 #define STATUS_LED_PIN 48
 #endif
 #ifndef TFT_ROTATION
-#define TFT_ROTATION 3
+#define TFT_ROTATION 1
 #endif
 
 // Sectors 0-4 hold every field the server reads.

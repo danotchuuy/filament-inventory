@@ -112,7 +112,7 @@ disp_post_d = 5;
 disp_post_h = 3.5;   // board face to the inside of the cover: the 2.2 mm panel, its tape and some air
 knob_d = 7.2;        // hole for the rotary encoder's threaded bushing (EC11); 0 for none
 knob_x = 48;
-notch_x = -55;       // wire pass between the bays
+notch_x = 55;        // wire pass between the bays, on the right
 notch_w = 16;
 
 $fn = 64;
