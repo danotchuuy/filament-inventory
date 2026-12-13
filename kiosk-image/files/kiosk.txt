@@ -13,7 +13,8 @@ wifi_country=
 # Turn the picture: 0, 90, 180 or 270.
 rotate=0
 
-# Minutes without a touch before the screen goes dark; a touch wakes it.
+# Minutes without a touch before the screen goes dark; a touch or a scan at
+# the station wakes it.
 # 0 keeps it on. Works with displays that have a backlight control, such as
 # the official touch display; an HDMI monitor stays on.
 screen_off=10

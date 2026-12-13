@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Turns the display's backlight off after a quiet spell and on again at a touch.
+"""Turns the display's backlight off after a quiet spell and on again at a touch
+or when a spool is scanned at the station.
 
 KIOSK_SCREEN_OFF is the quiet time in minutes. While the screen is dark the
 input devices are held, so the touch that wakes it does not also press
-whatever is on the page underneath.
+whatever is on the page underneath. Scans are seen by asking the server
+behind KIOSK_URL for its latest one every two seconds.
 """
 import fcntl
 import glob
@@ -12,7 +14,11 @@ import select
 import signal
 import struct
 import sys
+import threading
 import time
+import urllib.parse
+import urllib.request
+import json
 
 EVIOCGRAB = 0x40044590
 EVENT = struct.Struct("llHHi")
@@ -72,12 +78,40 @@ def main():
             except OSError:
                 pass
 
+    # a scan at the station counts as activity: a thread watches the server's
+    # latest scan and writes to this pipe when it changes
+    scan_r, scan_w = os.pipe()
+    os.set_blocking(scan_r, False)
+    page = urllib.parse.urlsplit(os.environ.get("KIOSK_URL", ""))
+
+    def watch():
+        url = "%s://%s/api/station/last" % (page.scheme, page.netloc)
+        seen = None
+        while True:
+            try:
+                with urllib.request.urlopen(url, timeout=5) as r:
+                    at = (json.load(r) or {}).get("at")
+                if seen is not None and at != seen:
+                    os.write(scan_w, b"s")
+                seen = at or ""
+            except Exception:
+                pass  # server away: try again
+            time.sleep(2)
+
+    if page.scheme in ("http", "https") and page.netloc:
+        threading.Thread(target=watch, daemon=True).start()
+
     def read(timeout):
-        """Waits for input. Returns None if there was none, else whether a finger lifted."""
-        ready, _, _ = select.select(devices, [], [], timeout)
+        """Waits for a touch or a scan. Returns None if there was neither, True
+        if a finger lifted or a spool was scanned, else False."""
+        ready, _, _ = select.select(devices + [scan_r], [], [], timeout)
         if not ready:
             return None
         lifted = False
+        if scan_r in ready:
+            ready.remove(scan_r)
+            os.read(scan_r, 64)
+            lifted = True  # no finger to wait for
         for fd in ready:
             try:
                 data = os.read(fd, EVENT.size * 64)
