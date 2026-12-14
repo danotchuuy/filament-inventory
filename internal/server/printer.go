@@ -44,6 +44,7 @@ type PrinterStatus struct {
 	Messages    int           `json:"messages"`              // everything received since connecting
 	LastMessage string        `json:"last_message,omitempty"`
 	Trays       []PrinterTray `json:"trays"`
+	Unread      []string      `json:"unread"` // slots that hold a roll whose tag the printer could not read
 }
 
 type printerLink struct {
@@ -264,18 +265,32 @@ func (p *printerLink) report(payload []byte) {
 func (p *printerLink) refresh() error {
 	p.mu.Lock()
 	loaded := map[string]string{} // tray uid -> slot name
+	// What each slot holds besides an identified roll: "empty", or "unread"
+	// for a roll whose tag the printer could not read (it reports the slot
+	// with a roll id of all zeros).
+	other := map[string]string{}
+	unread := []string{}
 	for k, uid := range p.slots {
-		if !blankUID(uid) {
-			unit, tray, _ := strings.Cut(k, "/")
-			loaded[uid] = slotName(unit, tray)
+		unit, tray, _ := strings.Cut(k, "/")
+		name := slotName(unit, tray)
+		switch {
+		case !blankUID(uid):
+			loaded[uid] = name
+		case uid == "":
+			other[name] = "empty"
+		case unit != "ext" && name != "External spool":
+			other[name] = "unread"
+			unread = append(unread, name)
 		}
 	}
+	sort.Strings(unread)
 	p.mu.Unlock()
-	trays, err := p.srv.applyTrays(loaded)
+	trays, err := p.srv.applyTrays(loaded, other)
 	if err != nil {
 		return err
 	}
 	p.mu.Lock()
+	p.status.Unread = unread
 	for i := range trays {
 		if d := p.detail[trays[i].TrayUID]; d != nil && trays[i].SpoolID == 0 {
 			tag, remain := trayTag(trays[i].TrayUID, d)
@@ -545,7 +560,12 @@ func (s *Server) handlePrinterAdd(w http.ResponseWriter, r *http.Request) {
 // without a slot until it is next scanned. Acting on changes matters
 // because the printer keeps showing a slot's last roll after it is pulled
 // out, and a roll scanned back at the station must stay on its rack.
-func (s *Server) applyTrays(loaded map[string]string) ([]PrinterTray, error) {
+//
+// other says what the remaining slots hold: "empty", or "unread" for a roll
+// whose tag the printer could not read. A roll whose slot turns unread is
+// taken to be still there, since a tag that fails to read is far likelier
+// than a swap for an untagged roll.
+func (s *Server) applyTrays(loaded map[string]string, other map[string]string) ([]PrinterTray, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	before := map[string]string{}
@@ -562,14 +582,46 @@ func (s *Server) applyTrays(loaded map[string]string) ([]PrinterTray, error) {
 			return nil, err
 		}
 	}
-	for uid := range before {
+	for uid, slot := range before {
 		if _, still := loaded[uid]; still {
+			continue
+		}
+		if other[slot] == "unread" {
+			loaded[uid] = slot // the printer lost sight of its tag; keep it where it was
 			continue
 		}
 		// Only if the printer link put it there; a roll checked out at
 		// the station is left alone.
 		if err := s.store.Exec(`UPDATE spools SET in_printer = 0, printer_slot = '', updated_at = ?
 			WHERE UPPER(tray_uid) = ? AND in_printer = 1 AND printer_slot <> ''`, now(), uid); err != nil {
+			return nil, err
+		}
+	}
+	// A roll put in a slot by hand leaves when the printer shows that slot
+	// empty or holding another roll.
+	at := map[string]string{}
+	for uid, slot := range loaded {
+		at[slot] = uid
+	}
+	rows, err := s.store.db.Query(`SELECT id, UPPER(tray_uid), printer_slot FROM spools WHERE in_printer = 1 AND printer_slot <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	var gone []int64
+	for rows.Next() {
+		var id int64
+		var uid, slot string
+		if err := rows.Scan(&id, &uid, &slot); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if holder, taken := at[slot]; other[slot] == "empty" || (taken && holder != uid) {
+			gone = append(gone, id)
+		}
+	}
+	rows.Close()
+	for _, id := range gone {
+		if err := s.store.checkIn(id); err != nil {
 			return nil, err
 		}
 	}

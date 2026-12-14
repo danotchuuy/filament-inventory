@@ -531,6 +531,7 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 		StateID       json.RawMessage `json:"state_id"`        // a state, or null for none
 		Dried         *bool           `json:"dried"`           // true: dried just now; false: forget
 		InPrinter     *bool           `json:"in_printer"`      // taken out to the printer, or brought back
+		PrinterSlot   *string         `json:"printer_slot"`    // with in_printer: the slot it is in, like "AMS 1 / Slot 1"
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -665,7 +666,11 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.InPrinter != nil {
 		if *req.InPrinter {
-			errs = append(errs, s.store.checkOut(id, ""))
+			slot := ""
+			if req.PrinterSlot != nil {
+				slot = strings.TrimSpace(*req.PrinterSlot)
+			}
+			errs = append(errs, s.store.checkOut(id, slot))
 		} else {
 			errs = append(errs, s.store.checkIn(id))
 			if cur, err := s.store.Spool(id); err == nil && cur.Loc == nil && !cur.Archived {

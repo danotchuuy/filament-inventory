@@ -92,6 +92,10 @@ async function spoolDialog(id) {
     `<option value="${i.id}" ${i.id === s.order_item_id ? 'selected' : ''}>${esc(i.product)} ${esc(i.name)} · ${esc(money(i.unit_cost_cents, o.currency))} · ${esc(o.order_no || o.ordered_at)}</option>`));
   const free = racks.flatMap(r => r.slots.filter(x => !x.spool).map(x =>
     `<option value="${x.id}">${esc(r.name)}${x.side ? ' / Side ' + esc(x.side) : ''} / Row ${x.row} / Slot ${x.slot}</option>`));
+  // Printer slots holding a roll whose tag the printer could not read: this
+  // roll can be said to be the one in there.
+  const unread = ((await api('GET', 'printer').catch(() => null)) || {}).unread || [];
+  free.push(...unread.map(u => `<option value="printer:${esc(u)}">Printer: ${esc(u)} (the printer cannot read its tag)</option>`));
   const others = same_filament.filter(o => o.form !== s.form || o.form === 'refill');
   dlg.innerHTML = `
     <h2>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span>${s.archived ? ' <span class="badge">archived</span>' : ''}${s.unscanned ? ' <span class="badge">not scanned yet</span>' : ''}</h2>
@@ -151,7 +155,8 @@ async function spoolDialog(id) {
     else if ((cost === '' ? null : toCents(cost)) !== s.cost_cents) patch.cost_cents = cost === '' ? null : toCents(cost);
     await api('PATCH', 'spools/' + id, patch);
     const slot = $('#d-slot').value;
-    if (slot) await api('POST', `spools/${id}/move`, slot === 'auto' ? { auto: true } : { slot_id: slot === 'none' ? null : Number(slot) });
+    if (slot.startsWith('printer:')) await api('PATCH', 'spools/' + id, { in_printer: true, printer_slot: slot.slice(8) });
+    else if (slot) await api('POST', `spools/${id}/move`, slot === 'auto' ? { auto: true } : { slot_id: slot === 'none' ? null : Number(slot) });
     await done('Saved');
   });
   $('#d-form').onclick = guard(async () => {
@@ -496,6 +501,8 @@ function printerPanel(pr, spools) {
   const byId = new Map(spools.map(s => [s.id, s]));
   const roll = (s, label, where) => `<div class="cell full ${dark(s.color_hex) ? 'dark' : ''}" data-id="${s.id}" style="background:${css(s.color_hex)}" title="${esc(s.detail)} ${esc(s.color_name)}, ${esc(where)}">${esc(label)}</div>`;
   const units = new Map(); // "AMS 1" -> Map(slot number -> tray)
+  const unread = new Set((pr && pr.unread) || []);
+  for (const u of unread) { const m = /^(.*) \/ Slot (\d+)$/.exec(u); if (m && !units.has(m[1])) units.set(m[1], new Map()); }
   const other = [];
   for (const t of (pr && pr.trays) || []) {
     const m = /^(.*) \/ Slot (\d+)$/.exec(t.slot);
@@ -525,6 +532,7 @@ function printerPanel(pr, spools) {
     for (let i = 1; i <= n; i++) {
       const t = trays.get(i), s = t && byId.get(t.spool_id);
       html += s ? roll(s, i, t.slot)
+        : !t && unread.has(`${unit} / Slot ${i}`) ? `<div class="cell" title="${esc(unit)} / Slot ${i}: a roll whose tag the printer cannot read. Open the roll it is and move it here.">${i} ?</div>`
         : t ? `<div class="cell" title="${esc(t.slot)}: ${esc(t.name || t.filament || 'a roll that is not in the inventory')}">${i} ?</div>`
           : `<div class="cell" title="${esc(unit)} / Slot ${i}: empty">${i}</div>`;
     }

@@ -247,25 +247,46 @@ func TestPrinterTrays(t *testing.T) {
 	}
 	// Loaded into the printer: checked out, with the slot it is in.
 	loaded := map[string]string{strings.ToUpper(uidA): "AMS 1 / Slot 1"}
-	trays, err := srv.applyTrays(loaded)
+	trays, err := srv.applyTrays(loaded, nil)
 	if err != nil || len(trays) != 1 || trays[0].SpoolID != a.Spool.ID || loc() != "In the printer / AMS 1 / Slot 1" {
 		t.Fatalf("loaded: %v %+v %q", err, trays, loc())
 	}
 	// Scanned back at the station while the printer still lists it: the
 	// rack wins, and the unchanged report does not take it out again.
 	c.sim(uidA, 1100)
-	srv.applyTrays(loaded)
+	srv.applyTrays(loaded, nil)
 	if loc() != "Rack 1 / Row 1 / Slot 1" {
 		t.Errorf("after return with a stale report: %q", loc())
 	}
 	// Loaded again in another slot, then removed.
-	srv.applyTrays(map[string]string{strings.ToUpper(uidA): "AMS 1 / Slot 4"})
+	srv.applyTrays(map[string]string{strings.ToUpper(uidA): "AMS 1 / Slot 4"}, nil)
 	if loc() != "In the printer / AMS 1 / Slot 4" {
 		t.Errorf("reloaded: %q", loc())
 	}
-	srv.applyTrays(map[string]string{})
+	srv.applyTrays(map[string]string{}, nil)
 	if loc() != "" {
 		t.Errorf("removed from the printer: %q", loc())
+	}
+	// Loaded again; then the printer loses sight of its tag but still shows
+	// a roll in the slot: it stays. When the slot empties, it leaves.
+	srv.applyTrays(map[string]string{strings.ToUpper(uidA): "AMS 1 / Slot 1"}, nil)
+	srv.applyTrays(map[string]string{}, map[string]string{"AMS 1 / Slot 1": "unread"})
+	if loc() != "In the printer / AMS 1 / Slot 1" {
+		t.Errorf("tag unread: %q", loc())
+	}
+	srv.applyTrays(map[string]string{}, map[string]string{"AMS 1 / Slot 1": "empty"})
+	if loc() != "" {
+		t.Errorf("slot emptied: %q", loc())
+	}
+	// Put in a slot by hand, as for a roll the printer cannot identify.
+	c.do("PATCH", fmt.Sprintf("/api/spools/%d", a.Spool.ID), map[string]any{"in_printer": true, "printer_slot": "AMS 1 / Slot 2"}, nil)
+	srv.applyTrays(map[string]string{}, map[string]string{"AMS 1 / Slot 2": "unread"})
+	if loc() != "In the printer / AMS 1 / Slot 2" {
+		t.Errorf("placed by hand: %q", loc())
+	}
+	srv.applyTrays(map[string]string{}, map[string]string{"AMS 1 / Slot 2": "empty"})
+	if loc() != "" {
+		t.Errorf("placed by hand, slot emptied: %q", loc())
 	}
 }
 
