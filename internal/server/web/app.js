@@ -489,9 +489,57 @@ async function purchases() {
 // ---------- racks ----------
 const kindOpts = sel => [['spool', 'Spools'], ['refill', 'Refills'], ['any', 'Spools and refills']]
   .map(([v, t]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${t}</option>`).join('');
+// The printer as one more rack: its AMS slots as the printer reports them,
+// then any roll taken to the printer that it does not report (an external
+// spool, or one checked out at the station).
+function printerPanel(pr, spools) {
+  const byId = new Map(spools.map(s => [s.id, s]));
+  const roll = (s, label, where) => `<div class="cell full ${dark(s.color_hex) ? 'dark' : ''}" data-id="${s.id}" style="background:${css(s.color_hex)}" title="${esc(s.detail)} ${esc(s.color_name)}, ${esc(where)}">${esc(label)}</div>`;
+  const units = new Map(); // "AMS 1" -> Map(slot number -> tray)
+  const other = [];
+  for (const t of (pr && pr.trays) || []) {
+    const m = /^(.*) \/ Slot (\d+)$/.exec(t.slot);
+    if (!m) { other.push(t); continue; }
+    if (!units.has(m[1])) units.set(m[1], new Map());
+    units.get(m[1]).set(Number(m[2]), t);
+  }
+  const inAms = new Set(((pr && pr.trays) || []).map(t => t.spool_id).filter(Boolean));
+  const loose = [];
+  for (const s of spools.filter(s => s.in_printer && !s.archived && !inAms.has(s.id))) {
+    // Not in the printer's report (it may not be connected): go by the slot it was last seen in.
+    const m = /^(.*) \/ Slot (\d+)$/.exec(s.printer_slot || '');
+    if (m && !(units.get(m[1]) || new Map()).has(Number(m[2]))) {
+      if (!units.has(m[1])) units.set(m[1], new Map());
+      units.get(m[1]).set(Number(m[2]), { slot: s.printer_slot, spool_id: s.id });
+      inAms.add(s.id);
+    } else loose.push(s);
+  }
+  if (!units.size && !other.length && !loose.length) return '';
+  const count = inAms.size + loose.length;
+  let html = `<div class="panel"><div class="row" style="justify-content:space-between">
+    <h2>Printer <span class="muted">${count} roll${count === 1 ? '' : 's'}</span></h2>
+    <span class="muted">${pr && pr.connected ? 'As the printer reports it' : 'Printer not connected: as last known'}</span></div>`;
+  for (const [unit, trays] of [...units].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const n = Math.max(4, ...trays.keys());
+    html += `<h3>${esc(unit)}</h3><div class="grid" style="grid-template-columns:repeat(${Math.min(n, 8)}, minmax(44px, 1fr))">`;
+    for (let i = 1; i <= n; i++) {
+      const t = trays.get(i), s = t && byId.get(t.spool_id);
+      html += s ? roll(s, i, t.slot)
+        : t ? `<div class="cell" title="${esc(t.slot)}: ${esc(t.name || t.filament || 'a roll that is not in the inventory')}">${i} ?</div>`
+          : `<div class="cell" title="${esc(unit)} / Slot ${i}: empty">${i}</div>`;
+    }
+    html += '</div>';
+  }
+  if (loose.length) {
+    html += `<h3>At the printer, not in an AMS slot</h3><div class="grid" style="grid-template-columns:repeat(8, minmax(44px, 1fr))">
+      ${loose.map(s => roll(s, s.printer_slot || '·', s.printer_slot || 'taken to the printer')).join('')}</div>`;
+  }
+  return html + '</div>';
+}
+
 async function racks() {
-  const list = await api('GET', 'racks');
-  main.innerHTML = list.map(r => {
+  const [list, pr, spools] = await Promise.all([api('GET', 'racks'), api('GET', 'printer').catch(() => null), api('GET', 'spools').catch(() => [])]);
+  main.innerHTML = printerPanel(pr, spools) + list.map(r => {
     const used = r.slots.filter(s => s.spool).length;
     return `<div class="panel"><div class="row" style="justify-content:space-between">
       <h2>${esc(r.name)} <span class="muted">${used} of ${r.slots.length} used</span></h2>

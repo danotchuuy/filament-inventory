@@ -244,6 +244,13 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	defer func() {
+		// A roll in the printer holds no rack slot. Older versions could
+		// give it one when its form or state was changed while it was loaded.
+		if db != nil {
+			db.Exec(`UPDATE spools SET slot_id = NULL WHERE in_printer = 1 AND slot_id IS NOT NULL`)
+		}
+	}()
 	// Columns added after the first release; databases made before then
 	// gain them here.
 	for _, c := range [][2]string{
@@ -471,6 +478,11 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 		if gross.Valid {
 			g := int(gross.Int64)
 			rem := max(g-p.TareG-p.EstUsedG, 0)
+			if p.NominalG > 0 {
+				// A roll never holds more than it was sold with: a reading
+				// above that is a spool or core heavier than its state allows for.
+				rem = min(rem, p.NominalG)
+			}
 			p.GrossG, p.RemainingG = &g, &rem
 		} else if p.EstUsedG > 0 && p.NominalG > 0 {
 			// Never weighed, but printed from: taken to have started full.
@@ -673,6 +685,11 @@ func (s *Store) Weighings(id int64) ([]Weighing, error) {
 // kind, or of a rack that takes both kinds, in the order the racks were
 // added. It reports false when every such slot is taken.
 func (s *Store) AssignSlot(id int64, kind string) (bool, error) {
+	// A roll in the printer holds no rack slot; it gets one when it comes back.
+	var out bool
+	if err := s.db.QueryRow(`SELECT in_printer FROM spools WHERE id = ?`, id).Scan(&out); err == nil && out {
+		return true, nil
+	}
 	var slot int64
 	err := s.db.QueryRow(`SELECT s.id FROM slots s JOIN racks r ON r.id = s.rack_id
 		WHERE r.kind IN (?, 'any') AND NOT EXISTS (SELECT 1 FROM spools p WHERE p.slot_id = s.id)
@@ -687,6 +704,11 @@ func (s *Store) AssignSlot(id int64, kind string) (bool, error) {
 }
 
 func (s *Store) SetSlot(id int64, slot *int64) error {
+	if slot != nil {
+		// Put on a rack by hand: it is no longer in the printer.
+		_, err := s.db.Exec(`UPDATE spools SET slot_id=?, in_printer=0, printer_slot='', updated_at=? WHERE id=?`, slot, now(), id)
+		return err
+	}
 	_, err := s.db.Exec(`UPDATE spools SET slot_id=?, updated_at=? WHERE id=?`, slot, now(), id)
 	return err
 }

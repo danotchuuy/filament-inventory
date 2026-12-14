@@ -1016,3 +1016,36 @@ func TestKitCodePadding(t *testing.T) {
 		t.Error("hasCode does not treat A00-D03 as A00-D3, or matches too much")
 	}
 }
+
+// A roll in the printer holds no rack slot, whatever is changed about it
+// there, and a roll never shows more than it was sold with.
+func TestPrinterRollHoldsNoSlot(t *testing.T) {
+	c := newClient(t)
+	c.do("POST", "/api/racks", map[string]any{"name": "Rack 1", "kind": "any", "rows": 1, "slots_per_row": 2}, nil)
+	a := c.sim(uidA, 1313)
+	if a.Location == "" || *a.Spool.RemainingG > 1000 {
+		t.Fatalf("on the rack: %q, %d g", a.Location, *a.Spool.RemainingG)
+	}
+	path := fmt.Sprintf("/api/spools/%d", a.Spool.ID)
+	get := func() Spool {
+		var got struct {
+			Spool Spool `json:"spool"`
+		}
+		c.do("GET", path, nil, &got)
+		return got.Spool
+	}
+	c.do("PATCH", path, map[string]any{"in_printer": true}, nil)
+	if sp := get(); !sp.InPrinter || sp.Loc != nil {
+		t.Fatalf("taken to the printer: in_printer=%v loc=%v", sp.InPrinter, sp.Loc)
+	}
+	// Changing its form while it is loaded must not put it back on a rack.
+	c.do("PATCH", path, map[string]any{"form": "refill"}, nil)
+	c.do("PATCH", path, map[string]any{"form": "spool"}, nil)
+	if sp := get(); !sp.InPrinter || sp.Loc != nil {
+		t.Errorf("after a change of form: in_printer=%v loc=%v", sp.InPrinter, sp.Loc)
+	}
+	c.do("PATCH", path, map[string]any{"in_printer": false}, nil)
+	if sp := get(); sp.InPrinter || sp.Loc == nil {
+		t.Errorf("brought back: in_printer=%v loc=%v", sp.InPrinter, sp.Loc)
+	}
+}
