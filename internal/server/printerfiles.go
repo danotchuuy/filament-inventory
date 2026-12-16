@@ -47,6 +47,12 @@ func (s *Server) printerFTP() (*ftp.ServerConn, error) {
 	return c, nil
 }
 
+// printerFiles stands in for the printer's file service in tests.
+type printerFiles interface {
+	list(path string) ([]PrinterFile, error)
+	fetch(path string, read func(f *os.File, n int64) error) error
+}
+
 // PrinterFile is one entry of a folder on the printer.
 type PrinterFile struct {
 	Name string `json:"name"`
@@ -56,6 +62,9 @@ type PrinterFile struct {
 }
 
 func (s *Server) printerList(path string) ([]PrinterFile, error) {
+	if s.fakeFiles != nil {
+		return s.fakeFiles.list(path)
+	}
 	c, err := s.printerFTP()
 	if err != nil {
 		return nil, err
@@ -84,6 +93,8 @@ type SliceFilament struct {
 	ColorHex string  `json:"color_hex"`
 	UsedG    float64 `json:"used_g"`
 	UsedM    float64 `json:"used_m"`
+	// The slicer's code for the filament line, like GFA00 for PLA Basic.
+	InfoIdx string `json:"info_idx,omitempty"`
 	// The roll in the printer this most likely came from, when listing
 	// uploaded files.
 	SuggestSpoolID *int64 `json:"suggest_spool_id,omitempty"`
@@ -92,6 +103,7 @@ type SliceFilament struct {
 type SlicePlate struct {
 	Index     int             `json:"index"`
 	WeightG   float64         `json:"weight_g"`
+	Seconds   int             `json:"seconds,omitempty"` // the slicer's estimate of the print time
 	Filaments []SliceFilament `json:"filaments"`
 }
 
@@ -106,6 +118,7 @@ func readSliceInfo(r io.Reader) ([]SlicePlate, error) {
 			} `xml:"metadata"`
 			Filaments []struct {
 				ID    string `xml:"id,attr"`
+				Idx   string `xml:"tray_info_idx,attr"`
 				Type  string `xml:"type,attr"`
 				Color string `xml:"color,attr"`
 				UsedG string `xml:"used_g,attr"`
@@ -126,6 +139,8 @@ func readSliceInfo(r io.Reader) ([]SlicePlate, error) {
 				plate.Index, _ = strconv.Atoi(m.Value)
 			case "weight":
 				plate.WeightG = f(m.Value)
+			case "prediction":
+				plate.Seconds, _ = strconv.Atoi(m.Value)
 			}
 		}
 		for _, fl := range p.Filaments {
@@ -134,7 +149,7 @@ func readSliceInfo(r io.Reader) ([]SlicePlate, error) {
 			if len(col) > 6 {
 				col = col[:6]
 			}
-			plate.Filaments = append(plate.Filaments, SliceFilament{Slot: slot, Type: fl.Type, ColorHex: col, UsedG: f(fl.UsedG), UsedM: f(fl.UsedM)})
+			plate.Filaments = append(plate.Filaments, SliceFilament{Slot: slot, Type: fl.Type, ColorHex: col, UsedG: f(fl.UsedG), UsedM: f(fl.UsedM), InfoIdx: fl.Idx})
 		}
 		out = append(out, plate)
 	}
@@ -144,31 +159,45 @@ func readSliceInfo(r io.Reader) ([]SlicePlate, error) {
 // printerSlice fetches a sliced project from the printer and reads what
 // each plate uses.
 func (s *Server) printerSlice(path string) ([]SlicePlate, error) {
+	var plates []SlicePlate
+	err := s.printerFetch(path, func(f *os.File, n int64) (err error) {
+		plates, err = sliceFromZip(f, n)
+		return err
+	})
+	return plates, err
+}
+
+// printerFetch copies a file from the printer to a temporary file and
+// hands it to read; the copy is gone when it returns.
+func (s *Server) printerFetch(path string, read func(f *os.File, n int64) error) error {
+	if s.fakeFiles != nil {
+		return s.fakeFiles.fetch(path, read)
+	}
 	c, err := s.printerFTP()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer c.Quit()
 	resp, err := c.Retr(path)
 	if err != nil {
-		return nil, fmt.Errorf("printer file service: %w", err)
+		return fmt.Errorf("printer file service: %w", err)
 	}
 	tmp, err := os.CreateTemp("", "print-*.3mf")
 	if err != nil {
 		resp.Close()
-		return nil, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	n, err := io.Copy(tmp, io.LimitReader(resp, maxPrintFile+1))
 	resp.Close()
 	if err != nil {
-		return nil, fmt.Errorf("printer file service: %w", err)
+		return fmt.Errorf("printer file service: %w", err)
 	}
 	if n > maxPrintFile {
-		return nil, errors.New("the print file is too large to read")
+		return errors.New("the print file is too large to read")
 	}
-	return sliceFromZip(tmp, n)
+	return read(tmp, n)
 }
 
 // sliceFromZip reads the plates of a sliced project held in a file.

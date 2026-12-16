@@ -38,6 +38,9 @@ type Server struct {
 	camera  cameraFeed
 	mode    stationMode // chosen on the kiosk
 	scale   stationScale
+
+	projects  projectCache // print files read from the printer
+	fakeFiles printerFiles // tests only
 }
 
 func New(store *Store, stationToken, version string) *Server {
@@ -104,6 +107,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/slices/{id}", s.handleDeleteSlice)
 	mux.HandleFunc("GET /api/printer/files", s.handlePrinterFiles)
 	mux.HandleFunc("GET /api/printer/slice", s.handlePrinterSlice)
+	mux.HandleFunc("GET /api/printer/plan", s.handlePrinterPlan)
+	mux.HandleFunc("GET /api/printer/plan/thumb", s.handlePrinterThumb)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
