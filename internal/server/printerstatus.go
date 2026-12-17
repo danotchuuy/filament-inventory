@@ -2,7 +2,6 @@ package server
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -194,9 +193,38 @@ type cameraFeed struct {
 	seq     uint64        // counts the pictures shown
 	wake    chan struct{} // closed when the next picture is on show
 	queue   [][]byte      // pictures waiting their turn
+	started time.Time     // when ffmpeg was last started
+	got     int           // pictures from this run of ffmpeg
+	log     *tailBuffer   // what this run of ffmpeg has said
 	asked   time.Time
 	problem string // why the last run ended
 	ffmpeg  string // the program to run; "ffmpeg" when empty
+}
+
+// tailBuffer keeps the end of what is written to it, and can be read
+// while it is still being written.
+type tailBuffer struct {
+	mu sync.Mutex
+	b  []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if len(t.b) > 4000 {
+		t.b = t.b[len(t.b)-3000:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.b)
 }
 
 // nextJPEG reads one picture from a run of them.
@@ -240,10 +268,16 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 	if prog == "" {
 		prog = "ffmpeg"
 	}
-	cmd := exec.CommandContext(ctx, prog, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", streamURL,
+	// It says what it found in the stream, and gives up with a reason if
+	// the printer goes quiet for ten seconds.
+	cmd := exec.CommandContext(ctx, prog, "-hide_banner", "-nostats", "-loglevel", "info", "-rtsp_transport", "tcp",
+		"-timeout", "10000000", "-i", streamURL,
 		"-an", "-vf", fmt.Sprintf("fps=%d,scale=1280:-2", cameraFPS), "-q:v", "6", "-f", "mjpeg", "pipe:1")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &tailBuffer{}
+	cmd.Stderr = stderr
+	c.mu.Lock()
+	c.started, c.got, c.log = time.Now(), 0, stderr
+	c.mu.Unlock()
 	out, err := cmd.StdoutPipe()
 	if err == nil {
 		err = cmd.Start()
@@ -275,6 +309,7 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 				break
 			}
 			c.mu.Lock()
+			c.got++
 			c.queue = append(c.queue, frame)
 			if len(c.queue) > 2*cameraQueue { // fallen behind: skip ahead, do not lag
 				c.queue = c.queue[len(c.queue)-cameraQueue:]
@@ -290,13 +325,16 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 	c.problem = ""
 	if errors.Is(err, exec.ErrNotFound) {
 		c.problem = "ffmpeg is not installed on the server"
-	} else if msg := strings.TrimSpace(stderr.String()); msg != "" {
-		if len(msg) > 300 {
-			msg = msg[len(msg)-300:]
+	} else if err != nil && ctx.Err() == nil { // it stopped by itself
+		// Its last line says why; before that it lists what it found.
+		lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+		c.problem = strings.TrimSpace(lines[len(lines)-1])
+		if c.problem == "" {
+			c.problem = err.Error()
 		}
-		c.problem = msg
-	} else if err != nil && ctx.Err() == nil {
-		c.problem = err.Error()
+		if len(c.problem) > 300 {
+			c.problem = c.problem[len(c.problem)-300:]
+		}
 	}
 	c.mu.Unlock()
 }
@@ -455,4 +493,32 @@ func (s *Server) handlePrinterStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// handleCameraStatus says how the conversion of the camera's video is
+// going, for finding out why there is no picture.
+func (s *Server) handleCameraStatus(w http.ResponseWriter, r *http.Request) {
+	st, err := s.store.Settings()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	c := &s.camera
+	c.mu.Lock()
+	out := map[string]any{"running": c.cancel != nil, "pictures": c.got, "waiting": len(c.queue), "shown": c.seq, "problem": c.problem}
+	if !c.started.IsZero() {
+		out["started_s_ago"] = int(time.Since(c.started).Seconds())
+	}
+	if !c.at.IsZero() {
+		out["last_picture_s_ago"] = int(time.Since(c.at).Seconds())
+	}
+	said := c.log.String()
+	c.mu.Unlock()
+	// Never hand the access code back.
+	if st.PrinterCode != "" {
+		said = strings.ReplaceAll(said, st.PrinterCode, "…")
+		out["problem"] = strings.ReplaceAll(out["problem"].(string), st.PrinterCode, "…")
+	}
+	out["ffmpeg"] = said
+	writeJSON(w, http.StatusOK, out)
 }

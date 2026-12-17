@@ -99,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/printer/now", s.handlePrinterNow)
 	mux.HandleFunc("GET /api/printer/camera", s.handlePrinterCamera)
 	mux.HandleFunc("GET /api/printer/camera/stream", s.handlePrinterStream)
+	mux.HandleFunc("GET /api/printer/camera/status", s.handleCameraStatus)
 	mux.HandleFunc("POST /api/printer/add", s.handlePrinterAdd)
 	mux.HandleFunc("GET /api/prints", s.handlePrints)
 	mux.HandleFunc("DELETE /api/prints/{id}", s.handleDeletePrint)
