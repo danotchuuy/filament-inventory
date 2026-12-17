@@ -172,18 +172,28 @@ func (s *Server) handlePrinterNow(w http.ResponseWriter, r *http.Request) {
 // camera as an RTSP stream inside TLS and names the address in its report.
 // A browser cannot play that, so while someone is watching, one ffmpeg
 // process turns the stream into JPEG pictures and the page fetches the
-// latest. The process stops when nobody has asked for a while.
+// latest, or takes them one after another as a stream. The process stops
+// when nobody has asked for a while.
+//
+// The printer sends its video in clumps of a few frames with a gap after
+// each, which shows as stutter if every picture is passed on the moment it
+// is ready. So pictures wait in a short queue and leave it at an even pace.
 
 const (
 	cameraIdle  = 30 * time.Second
 	cameraStale = 10 * time.Second
+	cameraFPS   = 15
+	cameraQueue = 5 // pictures held to even out the pace: a third of a second
 )
 
 type cameraFeed struct {
 	mu      sync.Mutex
 	cancel  context.CancelFunc // set while ffmpeg runs
-	frame   []byte
+	frame   []byte             // the picture on show
 	at      time.Time
+	seq     uint64        // counts the pictures shown
+	wake    chan struct{} // closed when the next picture is on show
+	queue   [][]byte      // pictures waiting their turn
 	asked   time.Time
 	problem string // why the last run ended
 	ffmpeg  string // the program to run; "ffmpeg" when empty
@@ -231,7 +241,7 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 		prog = "ffmpeg"
 	}
 	cmd := exec.CommandContext(ctx, prog, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", streamURL,
-		"-an", "-vf", "fps=4,scale=1280:-2", "-q:v", "6", "-f", "mjpeg", "pipe:1")
+		"-an", "-vf", fmt.Sprintf("fps=%d,scale=1280:-2", cameraFPS), "-q:v", "6", "-f", "mjpeg", "pipe:1")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
@@ -257,6 +267,7 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 				}
 			}
 		}()
+		go c.pace(ctx)
 		r := bufio.NewReaderSize(out, 1<<20)
 		for {
 			frame, ferr := nextJPEG(r)
@@ -264,7 +275,10 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 				break
 			}
 			c.mu.Lock()
-			c.frame, c.at = frame, time.Now()
+			c.queue = append(c.queue, frame)
+			if len(c.queue) > 2*cameraQueue { // fallen behind: skip ahead, do not lag
+				c.queue = c.queue[len(c.queue)-cameraQueue:]
+			}
 			c.mu.Unlock()
 		}
 		err = cmd.Wait()
@@ -272,6 +286,7 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 	cancel()
 	c.mu.Lock()
 	c.cancel = nil
+	c.queue = nil
 	c.problem = ""
 	if errors.Is(err, exec.ErrNotFound) {
 		c.problem = "ffmpeg is not installed on the server"
@@ -284,6 +299,44 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 		c.problem = err.Error()
 	}
 	c.mu.Unlock()
+}
+
+// pace puts the waiting pictures on show one at a time, evenly. It runs a
+// little fast while the queue is long and a little slow while it is short,
+// so it follows the camera's own rate without emptying or overflowing.
+func (c *cameraFeed) pace(ctx context.Context) {
+	const step = time.Second / cameraFPS
+	started := false
+	for {
+		c.mu.Lock()
+		n := len(c.queue)
+		if !started && n >= cameraQueue/2+1 {
+			started = true
+		}
+		if started && n > 0 {
+			c.frame, c.at, c.queue = c.queue[0], time.Now(), c.queue[1:]
+			c.seq++
+			if c.wake != nil {
+				close(c.wake)
+			}
+			c.wake = make(chan struct{})
+		} else if n == 0 {
+			started = false // ran dry: let a few gather again
+		}
+		c.mu.Unlock()
+		wait := step
+		switch {
+		case n > cameraQueue:
+			wait = step * 85 / 100
+		case n < cameraQueue/2:
+			wait = step * 115 / 100
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 func (s *Server) cameraFrame() ([]byte, error) {
@@ -339,4 +392,67 @@ func (s *Server) handlePrinterCamera(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Write(frame)
+}
+
+// handlePrinterStream serves the camera's pictures one after another in a
+// single answer, which a browser shows as moving video in an <img>.
+func (s *Server) handlePrinterStream(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.cameraFrame(); err != nil {
+		writeResult(w, nil, err)
+		return
+	}
+	fl, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+	w.Header().Set("Cache-Control", "no-store")
+	c := &s.camera
+	var last uint64
+	sent := time.Now()
+	for {
+		c.mu.Lock()
+		c.asked = time.Now()
+		frame, seq, wake, running := c.frame, c.seq, c.wake, c.cancel != nil
+		c.mu.Unlock()
+		if seq != last && frame != nil {
+			last, sent = seq, time.Now()
+			if _, err := fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(frame)); err != nil {
+				return
+			}
+			if _, err := w.Write(append(frame, '\r', '\n')); err != nil {
+				return
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+		// A stream that has stopped is started again, for as long as
+		// someone is watching.
+		if !running || time.Since(sent) > cameraStale {
+			c.mu.Lock()
+			if c.cancel != nil {
+				c.cancel()
+			}
+			c.mu.Unlock()
+			for {
+				select {
+				case <-time.After(3 * time.Second):
+				case <-r.Context().Done():
+					return
+				}
+				if _, err := s.cameraFrame(); err == nil {
+					break
+				}
+			}
+			sent = time.Now()
+			continue
+		}
+		if wake == nil {
+			wake = make(chan struct{})
+		}
+		select {
+		case <-wake:
+		case <-time.After(time.Second):
+		case <-r.Context().Done():
+			return
+		}
+	}
 }

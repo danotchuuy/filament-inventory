@@ -830,13 +830,22 @@ async function printer() {
         <td class="num nowrap">${rolls[t.spool_id] ? grams(rolls[t.spool_id]) : t.remain_g != null ? `<span class="muted" title="The printer's count since this roll was loaded; it starts every roll at full">${t.remain_g} g by the printer's count</span>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
       ${n.zones.map(z => `<p class="muted">${esc(z.slots.length && z.slots.every(x => x.includes(' / Slot ')) ? 'Slots ' + z.slots.map(x => x.split(' / Slot ')[1]).join(', ') : z.slots.join(', '))}: ${[z.humidity_pct == null ? '' : Math.round(z.humidity_pct) + '% humidity', z.temp_c == null ? '' : Math.round(z.temp_c) + '°C', z.drying ? 'drying' : ''].filter(Boolean).join(', ')}</p>`).join('')}</div>`;
   };
-  // Pictures are fetched one after another and swapped in once loaded, so
-  // a printer that offers none leaves the panel hidden.
+  // One picture is fetched first, so a printer that offers none leaves the
+  // panel hidden; after that the picture element takes the moving stream.
+  // If the stream stops, it starts over from a single picture.
   const run = printer.run = {};
   const shot = () => {
     if (printer.run !== run || !$('#pr-img')) return;
     const i = new Image();
-    i.onload = () => { if ($('#pr-img')) { $('#pr-img').src = i.src; $('#pr-cam').style.display = ''; } setTimeout(shot, 250); };
+    i.onload = () => {
+      const img = $('#pr-img');
+      if (!img || printer.run !== run) return;
+      $('#pr-cam').style.display = '';
+      img.onerror = () => { img.onerror = null; setTimeout(shot, 3000); };
+      img.src = '/api/printer/camera/stream?t=' + Date.now();
+      // Leaving the page must end the stream, or the server keeps converting.
+      const watch = setInterval(() => { if (!document.contains(img)) { clearInterval(watch); img.onerror = null; img.src = ''; } }, 2000);
+    };
     i.onerror = () => setTimeout(shot, 10000);
     i.src = '/api/printer/camera?t=' + Date.now();
   };
