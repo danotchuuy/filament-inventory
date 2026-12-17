@@ -804,7 +804,7 @@ async function usage() {
 const printerStates = { RUNNING: 'Printing', PREPARE: 'Preparing', PAUSE: 'Paused', FINISH: 'Finished', FAILED: 'Stopped', IDLE: 'Idle', SLICING: 'Slicing' };
 async function printer() {
   clearInterval(printer.t);
-  main.innerHTML = `<div id="pr-status"></div><div class="panel" id="pr-cam" style="display:none"><h2>Camera</h2><img id="pr-img" alt="Printer camera" style="max-width:100%;border-radius:6px;display:block"></div>`;
+  main.innerHTML = `<div id="pr-status"></div><div class="panel" id="pr-cam" style="display:none"><h2>Camera <a href="camera.html" target="_blank" class="muted" style="font-size:.7em;font-weight:400" title="The picture alone, also the address for a browser source in OBS">by itself</a></h2><img id="pr-img" alt="Printer camera" style="max-width:100%;border-radius:6px;display:block"></div>`;
   const deg = (v, t) => v == null ? '–' : `${Math.round(v)}°C${t ? ` <span class="muted">→ ${Math.round(t)}°C</span>` : ''}`;
   const left = m => m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
   let rolls = {};

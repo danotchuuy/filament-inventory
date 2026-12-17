@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"net"
 	"net/http"
@@ -166,6 +167,22 @@ func TestKioskDemo(t *testing.T) {
 	}
 	srv, _, done := planServer(t)
 	defer done()
+	// A camera too: a stand-in for ffmpeg that sends one drawn picture over
+	// and over.
+	img := image.NewRGBA(image.Rect(0, 0, 1280, 822))
+	for y := 0; y < 822; y++ {
+		for x := 0; x < 1280; x++ {
+			img.Set(x, y, color.RGBA{uint8(x / 6), uint8(y / 4), 120, 255})
+		}
+	}
+	var jb bytes.Buffer
+	jpeg.Encode(&jb, img, nil)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "p.jpg"), jb.Bytes(), 0o644)
+	os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nwhile :; do cat "+filepath.Join(dir, "p.jpg")+"; sleep 0.07; done\n"), 0o755)
+	srv.camera.ffmpeg = filepath.Join(dir, "ffmpeg")
+	srv.store.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('printer_code', 'x')`)
+	srv.printer.state = map[string]any{"print": map[string]any{"ipcam": map[string]any{"rtsp_url": "rtsps://127.0.0.1:322/streaming/live/1"}}}
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)

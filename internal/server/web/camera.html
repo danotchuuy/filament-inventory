@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Printer camera</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<style>
+  /* Nothing but the picture, on a see-through page: for a browser source in
+     OBS, or a browser window of its own. ?fit=cover fills the frame and
+     crops; the default shows the whole picture. */
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; object-fit: contain; }
+  canvas.cover { object-fit: cover; }
+  #note { position: fixed; left: 0; right: 0; bottom: 0; padding: .4em .7em; font: 16px system-ui, sans-serif; color: #fff; background: #000a; }
+  #note:empty { display: none; }
+</style>
+</head>
+<body>
+<canvas id="pic" width="1280" height="822"></canvas>
+<div id="note"></div>
+<script>
+'use strict';
+// The stream is read picture by picture and drawn, so that a stream that
+// stops is noticed and started again; a plain <img> would just freeze.
+const pic = document.getElementById('pic'), note = document.getElementById('note'), ctx = pic.getContext('2d');
+const q = new URLSearchParams(location.search);
+if (q.get('fit') === 'cover') pic.className = 'cover';
+const quiet = q.has('quiet'); // never write on the picture
+const say = t => { note.textContent = quiet ? '' : t; };
+const STALL_MS = 12000;
+
+function find(buf, pat, from) {
+  outer: for (let i = from; i <= buf.length - pat.length; i++) {
+    for (let j = 0; j < pat.length; j++) if (buf[i + j] !== pat[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+const BREAK = [13, 10, 13, 10];
+
+async function watch() {
+  const stop = new AbortController();
+  let timer = setTimeout(() => stop.abort(), STALL_MS + 8000); // the first picture may take a while
+  const r = await fetch('/api/printer/camera/stream', { signal: stop.signal, cache: 'no-store' });
+  if (!r.ok) {
+    clearTimeout(timer);
+    throw new Error(((await r.json().catch(() => null)) || {}).error || r.statusText);
+  }
+  const reader = r.body.getReader();
+  let buf = new Uint8Array(0), drawing = false;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const joined = new Uint8Array(buf.length + value.length);
+    joined.set(buf); joined.set(value, buf.length);
+    buf = joined;
+    for (;;) {
+      const head = find(buf, BREAK, 0);
+      if (head < 0) break;
+      const m = /Content-Length:\s*(\d+)/i.exec(new TextDecoder().decode(buf.subarray(0, head)));
+      if (!m) throw new Error('not a picture stream');
+      const start = head + 4, end = start + Number(m[1]);
+      if (buf.length < end + 2) break;
+      const jpeg = buf.slice(start, end);
+      buf = buf.slice(end + 2);
+      clearTimeout(timer);
+      timer = setTimeout(() => stop.abort(), STALL_MS);
+      if (drawing) continue; // behind: skip this one
+      drawing = true;
+      createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' })).then(b => {
+        if (pic.width !== b.width || pic.height !== b.height) { pic.width = b.width; pic.height = b.height; }
+        ctx.drawImage(b, 0, 0);
+        b.close();
+        say('');
+      }).catch(() => {}).finally(() => { drawing = false; });
+    }
+  }
+  clearTimeout(timer);
+}
+
+(async () => {
+  for (;;) {
+    try { await watch(); say('The camera stream stopped. Starting again.'); }
+    catch (e) { say(e.name === 'AbortError' ? 'No picture from the camera. Trying again.' : String(e.message || e)); }
+    await new Promise(r => setTimeout(r, 3000));
+  }
+})();
+</script>
+</body>
+</html>
