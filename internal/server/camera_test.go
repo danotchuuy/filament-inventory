@@ -18,9 +18,9 @@ func TestCameraStreamPacing(t *testing.T) {
 	}
 	defer store.Close()
 	srv := New(store, "", "test")
-	// Stands in for ffmpeg: three tiny pictures at once, five times a second.
+	// Stands in for ffmpeg: three tiny pictures at once, ten times a second.
 	fake := filepath.Join(t.TempDir(), "ffmpeg")
-	os.WriteFile(fake, []byte("#!/bin/sh\nwhile :; do printf '\\377\\330a\\377\\331\\377\\330b\\377\\331\\377\\330c\\377\\331'; sleep 0.2; done\n"), 0o755)
+	os.WriteFile(fake, []byte("#!/bin/sh\nwhile :; do printf '\\377\\330a\\377\\331\\377\\330b\\377\\331\\377\\330c\\377\\331'; sleep 0.1; done\n"), 0o755)
 	srv.camera.ffmpeg = fake
 	if err := store.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('printer_code', 'x')`); err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestCameraStreamPacing(t *testing.T) {
 	mr := multipart.NewReader(resp.Body, "frame")
 	var gaps []time.Duration
 	last := time.Time{}
-	for i := 0; i < 40; i++ {
+	for i := 0; i < 80; i++ {
 		p, err := mr.NextPart()
 		if err != nil {
 			t.Fatalf("picture %d: %v", i, err)
@@ -46,7 +46,7 @@ func TestCameraStreamPacing(t *testing.T) {
 			t.Fatalf("picture %d: %v", i, p.Header)
 		}
 		now := time.Now()
-		if i >= 10 { // once the pace has settled
+		if i >= 20 { // once the pace has settled
 			gaps = append(gaps, now.Sub(last))
 		}
 		last = now
@@ -58,8 +58,8 @@ func TestCameraStreamPacing(t *testing.T) {
 	}
 	mean := total / time.Duration(len(gaps))
 	t.Logf("mean %v, longest %v", mean, longest)
-	// Passed straight on, a third of the gaps would be 200 ms.
-	if mean < 50*time.Millisecond || mean > 85*time.Millisecond || longest > 140*time.Millisecond {
+	// Passed straight on, a third of the gaps would be 100 ms.
+	if mean < 27*time.Millisecond || mean > 40*time.Millisecond || longest > 70*time.Millisecond {
 		t.Errorf("uneven: mean %v, longest %v, gaps %v", mean, longest, gaps)
 	}
 }

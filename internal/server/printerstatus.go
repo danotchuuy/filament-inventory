@@ -181,8 +181,8 @@ func (s *Server) handlePrinterNow(w http.ResponseWriter, r *http.Request) {
 const (
 	cameraIdle  = 30 * time.Second
 	cameraStale = 10 * time.Second
-	cameraFPS   = 15
-	cameraQueue = 5 // pictures held to even out the pace: a third of a second
+	cameraFPS   = 30 // the printer's own rate
+	cameraQueue = 8  // pictures held to even out the pace: about a quarter of a second
 )
 
 type cameraFeed struct {
@@ -272,7 +272,7 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 	// the printer goes quiet for ten seconds.
 	cmd := exec.CommandContext(ctx, prog, "-hide_banner", "-nostats", "-loglevel", "info", "-rtsp_transport", "tcp",
 		"-timeout", "10000000", "-i", streamURL,
-		"-an", "-vf", fmt.Sprintf("fps=%d,scale=1280:-2", cameraFPS), "-q:v", "6", "-f", "mjpeg", "pipe:1")
+		"-an", "-vf", fmt.Sprintf("fps=%d", cameraFPS), "-q:v", "6", "-f", "mjpeg", "pipe:1")
 	stderr := &tailBuffer{}
 	cmd.Stderr = stderr
 	c.mu.Lock()
@@ -345,6 +345,7 @@ func (c *cameraFeed) run(ctx context.Context, cancel context.CancelFunc, streamU
 func (c *cameraFeed) pace(ctx context.Context) {
 	const step = time.Second / cameraFPS
 	started := false
+	next := time.Now() // when the next picture is due, so that the work in between does not slow the pace
 	for {
 		c.mu.Lock()
 		n := len(c.queue)
@@ -369,10 +370,13 @@ func (c *cameraFeed) pace(ctx context.Context) {
 		case n < cameraQueue/2:
 			wait = step * 115 / 100
 		}
+		if next = next.Add(wait); time.Until(next) < 0 {
+			next = time.Now()
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-time.After(time.Until(next)):
 		}
 	}
 }
