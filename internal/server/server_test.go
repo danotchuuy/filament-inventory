@@ -142,7 +142,7 @@ func TestScanFlow(t *testing.T) {
 	}
 	// Archiving frees the slot for the next new spool.
 	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"archived": true}, &sp)
-	if sp.Location != "" || !sp.Archived {
+	if sp.Location != "" || !sp.Archived || sp.ArchivedAt == nil {
 		t.Errorf("archive: %+v", sp)
 	}
 	if n := c.sim("000000000000000000000000000000d4", 1250); n.Location != "Rack 1 / Side A / Row 1 / Slot 1" {

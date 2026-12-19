@@ -36,7 +36,7 @@ function toast(msg) {
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 
 // ---------- inventory ----------
-let invFilter = { q: '', form: '', archived: false, summary: true };
+let invFilter = { q: '', form: '', archived: '', summary: true }; // archived: '' in stock, 'used' used up, 'all' everything archived
 // A table of filament left, by filament type down and roll state across.
 function stockSummary(rows, states) {
   const NONE = 'No state';
@@ -60,27 +60,45 @@ async function inventory() {
   const [spools, states, st] = await Promise.all([api('GET', 'spools' + (invFilter.archived ? '?archived=1' : '')), api('GET', 'states'), api('GET', 'settings')]);
   const flags = s => (s.unscanned ? ' <span class="badge">not scanned</span>' : '') + (s.empty ? ' <span class="badge warn">empty</span>' : '') + (s.needs_dry ? ' <span class="badge warn" title="Open longer than the drying limit">needs drying</span>' : '');
   const q = invFilter.q.toLowerCase();
-  const rows = spools.filter(s => (!invFilter.form || s.form === invFilter.form) &&
+  const rows = spools.filter(s => (!invFilter.form || s.form === invFilter.form) && (invFilter.archived !== 'used' || s.empty) &&
     (!q || `${s.detail} ${s.color_name} ${s.location} ${s.note}`.toLowerCase().includes(q)));
+  if (invFilter.archived) rows.sort((a, b) => (b.archived_at || '').localeCompare(a.archived_at || ''));
+  const day = t => t ? new Date(t).toLocaleDateString() : '';
+  // How long a roll was in use: from first seen out of its wrapping to archived.
+  const lasted = s => {
+    if (!s.opened_at || !s.archived_at) return '';
+    const d = Math.round((new Date(s.archived_at) - new Date(s.opened_at)) / 864e5);
+    return d < 1 ? 'under a day' : d === 1 ? '1 day' : d + ' days';
+  };
+  const gone = rows.filter(s => s.empty), spent = gone.filter(s => s.cost_cents != null);
+  const tally = !invFilter.archived
+    ? `${rows.length} of ${spools.length}${rows.some(s => s.value_cents != null) ? ` · ${money(rows.reduce((t, s) => t + (s.value_cents || 0), 0))} of filament left on the rolls with a known cost` : ''}`
+    : `${gone.length} used up${spent.length ? ` (${money(spent.reduce((t, s) => t + s.cost_cents, 0))}${spent.length < gone.length ? ' for the ' + spent.length + ' with a known cost' : ''})` : ''}${rows.length > gone.length ? ` · ${rows.length - gone.length} archived with filament left` : ''}`;
+  const head = invFilter.archived
+    ? '<th>Filament</th><th>Type</th><th class="num">Left</th><th>Archived</th><th>In use for</th><th class="num">Cost</th>'
+    : '<th>Filament</th><th>Type</th><th class="num">Remaining</th><th>Location</th><th>Last weighed</th>';
+  const line = s => invFilter.archived
+    ? `<td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.form)}</span> <span class="badge${s.empty ? '' : ' warn'}">${s.empty ? 'used up' : 'not used up'}</span></td>
+      <td class="num">${grams(s)}</td><td>${esc(day(s.archived_at))}</td><td class="muted">${esc(lasted(s))}</td><td class="num">${esc(money(s.cost_cents))}</td>`
+    : `<td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span>${flags(s)}</td>
+      <td class="num">${grams(s)}${s.percent == null ? '' : `<span class="bar"><i style="width:${s.percent}%"></i></span>`}</td>
+      <td>${where(s)}</td><td class="muted">${esc(when(s.weighed_at))}</td>`;
   main.innerHTML = `${invFilter.archived ? '' : stockSummary(rows, states)}<div class="panel">
     <div class="row" style="margin-bottom:12px">
       <label>Search <input id="q" value="${esc(invFilter.q)}" placeholder="material, colour, rack"></label>
       <label>Type <select id="form"><option value="">All</option><option value="spool">Spools</option><option value="refill">Refills</option></select></label>
-      <label>Show <select id="arch"><option value="">In stock</option><option value="1">Archived</option></select></label>
-      <span class="muted">${rows.length} of ${spools.length}${rows.some(s => s.value_cents != null) ? ` · ${money(rows.reduce((t, s) => t + (s.value_cents || 0), 0))} of filament left on the rolls with a known cost` : ''} · ${st.empty_spools} empty spool${st.empty_spools === 1 ? '' : 's'} on hand</span>
+      <label>Show <select id="arch"><option value="">In stock</option><option value="used">Used up</option><option value="all">All archived</option></select></label>
+      <span class="muted">${tally} · ${st.empty_spools} empty spool${st.empty_spools === 1 ? '' : 's'} on hand</span>
     </div>
-    ${rows.length ? `<table><thead><tr><th>Filament</th><th>Type</th><th class="num">Remaining</th><th>Location</th><th>Last weighed</th></tr></thead>
-    <tbody>${rows.map(s => `<tr class="click" data-id="${s.id}">
-      <td>${sw(s)}${name(s)}</td><td><span class="badge">${esc(s.state || s.form)}</span>${flags(s)}</td>
-      <td class="num">${grams(s)}${s.percent == null ? '' : `<span class="bar"><i style="width:${s.percent}%"></i></span>`}</td>
-      <td>${where(s)}</td><td class="muted">${esc(when(s.weighed_at))}</td></tr>`).join('')}</tbody></table>`
-      : `<div class="empty">${spools.length ? 'Nothing matches.' : 'No spools yet. Scan one at the station, or try the simulator on the Station tab.'}</div>`}
+    ${rows.length ? `<table><thead><tr>${head}</tr></thead>
+    <tbody>${rows.map(s => `<tr class="click" data-id="${s.id}">${line(s)}</tr>`).join('')}</tbody></table>`
+      : `<div class="empty">${invFilter.archived ? (invFilter.archived === 'used' ? 'No rolls have been used up yet.' : 'Nothing has been archived.') : spools.length ? 'Nothing matches.' : 'No spools yet. Scan one at the station, or try the simulator on the Station tab.'}</div>`}
   </div>`;
   if ($('#summary')) $('#summary').ontoggle = e => { invFilter.summary = e.target.open; };
-  $('#form').value = invFilter.form; $('#arch').value = invFilter.archived ? '1' : '';
+  $('#form').value = invFilter.form; $('#arch').value = invFilter.archived;
   $('#q').oninput = e => { invFilter.q = e.target.value; clearTimeout(inventory.t); inventory.t = setTimeout(() => inventory().then(() => { const i = $('#q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }), 250); };
   $('#form').onchange = e => { invFilter.form = e.target.value; inventory(); };
-  $('#arch').onchange = e => { invFilter.archived = !!e.target.value; inventory(); };
+  $('#arch').onchange = e => { invFilter.archived = e.target.value; inventory(); };
   main.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => spoolDialog(tr.dataset.id));
 }
 

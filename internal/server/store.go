@@ -204,6 +204,7 @@ type Spool struct {
 	PrinterSlot   string  `json:"printer_slot"`  // where in the printer, when the printer says
 	DriedAt       *string `json:"dried_at"`
 	OpenedAt      *string `json:"opened_at"` // when it was first seen out of its wrapping
+	ArchivedAt    *string `json:"archived_at"`
 
 	// Derived on read.
 	State      string `json:"state"`  // the state's name
@@ -270,6 +271,7 @@ func Open(path string) (*Store, error) {
 		{"spools", "printer_slot TEXT NOT NULL DEFAULT ''"},
 		{"spools", "dried_at TEXT"},
 		{"spools", "opened_at TEXT"},
+		{"spools", "archived_at TEXT"},
 		{"weighings", "net_g INTEGER"},
 		{"prints", "source TEXT NOT NULL DEFAULT ''"},
 		{"prints", "plate INTEGER NOT NULL DEFAULT 0"},
@@ -288,6 +290,14 @@ func Open(path string) (*Store, error) {
 		if _, err := db.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1]); err != nil {
 			db.Close()
 			return nil, err
+		}
+		if c[0] == "spools" && name == "archived_at" {
+			// Rolls archived before the date was kept: the last change
+			// to them is the best guide to when.
+			if _, err := db.Exec(`UPDATE spools SET archived_at = updated_at WHERE archived = 1`); err != nil {
+				db.Close()
+				return nil, err
+			}
 		}
 		if c[0] == "prints" && name == "source" {
 			// Prints counted before sliced files could be uploaded all
@@ -431,7 +441,7 @@ const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p
   p.color_hex, p.color2_hex, p.color_name, p.nominal_g, p.diameter_mm, p.length_m, p.dry_temp_c, p.dry_hours,
   p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
   p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id, p.unscanned,
-  p.in_printer, p.printer_slot, p.dried_at, p.opened_at, p.est_used_g,
+  p.in_printer, p.printer_slot, p.dried_at, p.opened_at, p.est_used_g, p.archived_at,
   s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos, st.id, st.name, st.tare_g, st.sealed
   FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id
   LEFT JOIN states st ON st.id = p.state_id `
@@ -451,13 +461,13 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 	for rows.Next() {
 		var p Spool
 		var tare, gross, slotID, rackID, row, pos, cost, item, stateID, stateTare sql.NullInt64
-		var weighed, rack, rackKind, side, stateName, dried, opened sql.NullString
+		var weighed, rack, rackKind, side, stateName, dried, opened, archivedAt sql.NullString
 		var sealed sql.NullBool
 		if err := rows.Scan(&p.ID, &p.TrayUID, &p.TagUID, &p.Material, &p.Detail, &p.MaterialID, &p.VariantID,
 			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
 			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
 			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item, &p.Unscanned,
-			&p.InPrinter, &p.PrinterSlot, &dried, &opened, &p.EstUsedG,
+			&p.InPrinter, &p.PrinterSlot, &dried, &opened, &p.EstUsedG, &archivedAt,
 			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos, &stateID, &stateName, &stateTare, &sealed); err != nil {
 			return nil, err
 		}
@@ -474,6 +484,9 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 		}
 		if weighed.Valid {
 			p.WeighedAt = &weighed.String
+		}
+		if archivedAt.Valid && p.Archived {
+			p.ArchivedAt = &archivedAt.String
 		}
 		if gross.Valid {
 			g := int(gross.Int64)
@@ -572,7 +585,7 @@ func (s *Store) UpsertTag(t *bambu.Tag, form string) (id int64, created, adopted
 	if err != nil {
 		return 0, false, false, err
 	}
-	_, err = s.db.Exec(`UPDATE spools SET tag_uid=?, archived=0, updated_at=? WHERE id=?`, t.TagUID, now(), id)
+	_, err = s.db.Exec(`UPDATE spools SET tag_uid=?, archived=0, archived_at=NULL, updated_at=? WHERE id=?`, t.TagUID, now(), id)
 	return id, false, false, err
 }
 

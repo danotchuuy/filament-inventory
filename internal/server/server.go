@@ -692,7 +692,7 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 				errs = append(errs, s.store.archive(cur))
 			}
 		} else {
-			do(`UPDATE spools SET archived=0, updated_at=? WHERE id=?`)
+			do(`UPDATE spools SET archived=0, archived_at=NULL, updated_at=? WHERE id=?`)
 		}
 	}
 	if err := errors.Join(errs...); err != nil {

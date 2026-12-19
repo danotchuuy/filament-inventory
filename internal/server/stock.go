@@ -62,7 +62,7 @@ func (s *Store) checkIn(id int64) error {
 // archive retires a roll. A used-up one that was on a spool leaves an
 // empty spool behind, which is counted for loading refills onto later.
 func (s *Store) archive(sp *Spool) error {
-	if err := s.Exec(`UPDATE spools SET archived = 1, slot_id = NULL, in_printer = 0, printer_slot = '', updated_at = ? WHERE id = ?`, now(), sp.ID); err != nil {
+	if err := s.Exec(`UPDATE spools SET archived = 1, archived_at = COALESCE(archived_at, ?), slot_id = NULL, in_printer = 0, printer_slot = '', updated_at = ? WHERE id = ?`, now(), now(), sp.ID); err != nil {
 		return err
 	}
 	if sp.Empty && sp.Form == "spool" && !sp.Archived {
