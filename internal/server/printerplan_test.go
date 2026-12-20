@@ -183,6 +183,18 @@ func TestKioskDemo(t *testing.T) {
 	srv.camera.ffmpeg = filepath.Join(dir, "ffmpeg")
 	srv.store.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('printer_code', 'x')`)
 	srv.printer.state = map[string]any{"print": map[string]any{"ipcam": map[string]any{"rtsp_url": "rtsps://127.0.0.1:322/streaming/live/1"}}}
+	if os.Getenv("DEMO_PRINT") != "" {
+		// A print under way, with a roll that will not last it and a damp
+		// filament unit.
+		pr := srv.printer.state["print"].(map[string]any)
+		for k, v := range map[string]any{"gcode_state": "RUNNING", "subtask_name": "Alchemist_Main_V1", "mc_percent": 42.0, "mc_remaining_time": 137.0,
+			"layer_num": 88.0, "total_layer_num": 210.0,
+			"ams": map[string]any{"ams": []any{map[string]any{"id": "0", "humidity_raw": "44", "temp": "27"}}}} {
+			pr[k] = v
+		}
+		srv.printer.status.Connected = true
+		srv.printer.job = &printJob{JobID: "demo", Name: "Alchemist_Main_V1", Short: []string{"PLA Basic Green in AMS 1 / Slot 2: needs 120 g, has 50 g"}}
+	}
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)

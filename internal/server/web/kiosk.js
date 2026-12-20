@@ -25,8 +25,10 @@ function showing() {
 }
 
 function render() {
-  const key = JSON.stringify(data) + showing();
-  if (key === drawn) return;
+  // The running print is drawn apart from the rest (drawPrint), so its
+  // percentage ticking up does not redraw the screen and its picture.
+  const key = JSON.stringify(Object.assign({}, data, { print: !!data.print })) + showing();
+  if (key === drawn) return drawPrint();
   drawn = key;
   $('#modes').innerHTML = MODES.map(([m, label]) => `<button data-mode="${m}" class="${data.mode === m ? 'on ' + m : ''}">${label}</button>`).join('');
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => act(() => api('PUT', 'station/mode', { mode: b.dataset.mode })));
@@ -41,9 +43,13 @@ function render() {
       <div class="big">${data.mode === 'receive' ? 'Scan each new roll' : data.mode === 'checkout' ? 'Scan the roll you are taking' : 'Place a roll on the station'}</div>
       <div class="tiles">${tile(data.waiting, 'waiting to be scanned')}${tile(data.open_boxes, 'boxes being unpacked')}${tile(data.in_printer, 'in the printer')}
         ${tile(data.to_order, 'to order', true)}${tile(data.needs_dry, 'need drying', true)}${tile(data.empty_spools, 'empty spools')}</div>
+      ${data.damp.map(d => `<div class="alertline">${esc(d)}</div>`).join('')}
+      <div id="print" hidden><img id="cam" alt="" hidden><div id="pinfo"></div></div>
       <button id="files">What does a print need loaded?</button>
     </div>`;
     $('#files').onclick = () => openFolder('/');
+    drawPrint();
+    camTick();
     return;
   }
   const r = data.scan, s = r.spool;
@@ -80,6 +86,36 @@ function render() {
   document.querySelectorAll('[data-act]').forEach(b => b.onclick = acts[b.dataset.act]);
   fit();
 }
+
+// ---------- the print that is running ----------
+const PRINT_STATES = { RUNNING: 'Printing', PREPARE: 'Getting ready', PAUSE: 'Paused' };
+function drawPrint() {
+  const box = $('#print'), p = data && data.print;
+  if (!box) return;
+  box.hidden = !p;
+  if (!p) return;
+  const left = p.remaining_min ? (p.remaining_min < 60 ? `${p.remaining_min} min` : `${Math.floor(p.remaining_min / 60)}h ${p.remaining_min % 60}m`) : '';
+  const done = p.remaining_min ? new Date(Date.now() + p.remaining_min * 60000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+  const html = `<div class="pstate ${p.state === 'PAUSE' ? 'paused' : ''}">${PRINT_STATES[p.state] || p.state} <span class="muted">${esc(p.job)}</span></div>
+    <div class="pbar"><i style="width:${Math.min(Math.max(p.percent, 0), 100)}%"></i></div>
+    <div class="pline"><b>${p.percent}%</b>${left ? ` · ${left} left · done about ${esc(done)}` : ''}${p.layers ? ` · layer ${p.layer} of ${p.layers}` : ''}</div>
+    ${p.short.length ? `<div class="alertline">Will run out: ${p.short.map(esc).join('; ')}</div>` : ''}`;
+  if ($('#pinfo').innerHTML !== html) $('#pinfo').innerHTML = html;
+}
+
+// The camera, as a still picture taken every few seconds: light enough
+// for a small computer to leave running all day.
+let camBusy = false;
+function camTick() {
+  const img = $('#cam');
+  if (!img || !data || !data.print || view || camBusy) return;
+  camBusy = true;
+  const next = new Image();
+  next.onload = () => { camBusy = false; const cur = $('#cam'); if (cur) { cur.src = next.src; cur.hidden = false; } };
+  next.onerror = () => { camBusy = false; const cur = $('#cam'); if (cur) cur.hidden = true; };
+  next.src = '/api/printer/camera?t=' + Date.now();
+}
+setInterval(camTick, 3000);
 
 // ---------- print files on the printer ----------
 // Pick a file, then a plate, to see which rolls it needs and where they are.

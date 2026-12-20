@@ -505,20 +505,40 @@ static void ensureWifi() {
   }
 }
 
-// Sends a scan. stateId >= 0 re-sends the same placement with the state the
+// What is on the reader, as it goes in a scan: the blocks of a Bambu Lab
+// tag, or the number of a plain NFC sticker.
+static String tagField;
+
+static void setTagBlocks(const uint8_t *dump) {
+  static const char hexChars[] = "0123456789abcdef";
+  tagField.reserve(BLOCKS_TO_READ * 32 + 16);
+  tagField = "\"blocks\":\"";
+  for (uint16_t i = 0; i < BLOCKS_TO_READ * 16; i++) {
+    tagField += hexChars[dump[i] >> 4];
+    tagField += hexChars[dump[i] & 0x0f];
+  }
+  tagField += "\"";
+}
+
+static void setTagSticker(const uint8_t *uid, uint8_t uidLen) {
+  static const char hexChars[] = "0123456789abcdef";
+  tagField = "\"uid\":\"";
+  for (uint8_t i = 0; i < uidLen; i++) {
+    tagField += hexChars[uid[i] >> 4];
+    tagField += hexChars[uid[i] & 0x0f];
+  }
+  tagField += "\"";
+}
+
+// Sends a scan of the tag last set. stateId >= 0 re-sends the same placement with the state the
 // user picked on the knob; archive re-sends it asking for an empty roll to be
 // retired. Returns true when the server answered with a result.
-static bool sendScan(const uint8_t *dump, float grams, long stateId = -1, bool archive = false) {
+static bool sendScan(float grams, long stateId = -1, bool archive = false) {
   lastGrams = grams;
-  static const char hexChars[] = "0123456789abcdef";
   String body;
-  body.reserve(BLOCKS_TO_READ * 32 + 64);
-  body = "{\"blocks\":\"";
-  for (uint16_t i = 0; i < BLOCKS_TO_READ * 16; i++) {
-    body += hexChars[dump[i] >> 4];
-    body += hexChars[dump[i] & 0x0f];
-  }
-  body += "\"";
+  body.reserve(tagField.length() + 96);
+  body = "{";
+  body += tagField;
   if (grams >= MIN_WEIGHT_G) {
     body += ",\"weight_g\":";
     body += String(grams, 1);
@@ -688,13 +708,21 @@ void loop() {
 
   static uint8_t dump[BLOCKS_TO_READ * 16];
   logf("tag: seen, id %d bytes\n", uidLen);
-  if (uidLen != 4 || !readTag(uid, uidLen, dump)) {
+  if (uidLen == 7) {
+    // A plain NFC sticker (NTAG and the like), for a roll that is not
+    // Bambu Lab's: its number alone stands for the roll. Bambu Lab's tags
+    // have four-byte numbers, so one of those read badly never lands here.
+    setTagSticker(uid, uidLen);
+    logf("tag: plain sticker\n");
+  } else if (!readTag(uid, uidLen, dump)) {
     logf("tag: could not be read (moved away, or its keys were refused)\n");
     // Either the tag slipped out of range mid-read or it is not a Bambu tag.
-    message("Tag", ST77XX_ORANGE, "Could not read tag", "Hold the spool still, or not a Bambu spool");
+    message("Tag", ST77XX_ORANGE, "Could not read tag", "Hold the spool still, or not a tag it knows");
     beep(400, 250);
     delay(1500);
     return;
+  } else {
+    setTagBlocks(dump);
   }
 
   logf("tag: read\n");
@@ -702,7 +730,7 @@ void loop() {
   message("Weighing", ST77XX_CYAN, "Hold still...");
   modeTouched = millis(); // a scan keeps the mode alive
   encoderDelta();
-  lastScanOk = sendScan(dump, stableGrams());
+  lastScanOk = sendScan(stableGrams());
   beep(lastScanOk ? 3000 : 400, lastScanOk ? 90 : 500);
 
   // Leave the result up until the spool has been lifted off, so one
@@ -720,7 +748,7 @@ void loop() {
       // A press on an empty roll archives it; turning still opens the states.
       while (digitalRead(PIN_BUTTON) == LOW) delay(10);
       message("Saving", ST77XX_CYAN, "Archiving...");
-      if (!sendScan(dump, lastGrams, -1, true)) {
+      if (!sendScan(lastGrams, -1, true)) {
         delay(2000);
         redrawResult();
       }
@@ -733,7 +761,7 @@ void loop() {
         redrawResult();
       } else {
         message("Saving", ST77XX_CYAN, "Updating state...");
-        if (!sendScan(dump, lastGrams, pick)) {
+        if (!sendScan(lastGrams, pick)) {
           delay(2000);
           redrawResult();
         }

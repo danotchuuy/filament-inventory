@@ -35,6 +35,8 @@ type printJob struct {
 	Slots     map[string]string // slot key -> tray uid, when it started
 	StartG    map[string]int    // slot key -> grams the printer counted as left, when it started
 	Used      []pendingUse      // what the printer's own count fell by, once it has ended
+	Checked   bool              // the loaded rolls have been checked against what it needs
+	Short     []string          // the rolls that will not last it
 }
 
 func numOf(v any) int64 {
@@ -58,6 +60,7 @@ func (p *printerLink) trackJob() (*printJob, int) {
 		return nil, 0
 	}
 	state, _ := pr["gcode_state"].(string)
+	defer func() { p.lastState = state }()
 	switch state {
 	case "RUNNING", "PREPARE", "PAUSE":
 		job := &printJob{JobID: idOf(pr["job_id"]), DesignID: numOf(pr["design_id"]), ProfileID: numOf(pr["profile_id"]),
@@ -99,6 +102,23 @@ func (p *printerLink) trackJob() (*printJob, int) {
 		}
 		if p.job != nil && p.job.JobID == job.JobID && len(p.job.StartG) > 0 {
 			job.StartG = p.job.StartG
+		}
+		if p.job != nil && p.job.JobID == job.JobID {
+			job.Checked, job.Short = p.job.Checked, p.job.Short
+		}
+		// Once the printer has said which slot feeds what, see whether the
+		// rolls will last. A job found already well under way, as after
+		// this server restarts, is left alone: the rolls have been drawn
+		// on since and the sum would be wrong.
+		if !job.Checked && len(job.Mapping) > 0 {
+			job.Checked = true
+			if numOf(pr["mc_percent"]) <= 3 {
+				started := *job
+				p.started = &started
+			}
+		}
+		if state == "PAUSE" && (p.lastState == "RUNNING" || p.lastState == "PREPARE") {
+			p.paused = job.Name
 		}
 		p.job = job
 	case "FINISH", "FAILED":
@@ -275,8 +295,11 @@ func (s *Server) recordPrint(job *printJob, percent int) error {
 		note = strings.TrimSpace(fmt.Sprintf("Stopped at %d%%; filament counted in proportion. %s", percent, note))
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.store.savePrint(job, percent, source, note, uses)
+	id, err := s.store.savePrint(job, percent, source, note, uses)
+	s.mu.Unlock()
+	if err == nil && id != 0 {
+		s.notifyPrintEnded(job, percent)
+	}
 	return err
 }
 

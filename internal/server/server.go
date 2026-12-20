@@ -39,6 +39,9 @@ type Server struct {
 	mode    stationMode // chosen on the kiosk
 	scale   stationScale
 
+	dampMu   sync.Mutex
+	dampSaid map[string]bool // filament-unit zones already reported as damp
+
 	projects  projectCache // print files read from the printer
 	fakeFiles printerFiles // tests only
 }
@@ -96,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/backup", s.handleBackup)
 	mux.HandleFunc("GET /api/printer", s.handlePrinter)
 	mux.HandleFunc("GET /api/printer/raw", s.handlePrinterRaw)
+	mux.HandleFunc("POST /api/notify/test", s.handleNotifyTest)
 	mux.HandleFunc("GET /api/printer/now", s.handlePrinterNow)
 	mux.HandleFunc("GET /api/printer/camera", s.handlePrinterCamera)
 	mux.HandleFunc("GET /api/printer/camera/stream", s.handlePrinterStream)
@@ -191,6 +195,7 @@ type scanOpts struct {
 
 	Checkout bool // the station is in "taking out" mode: the roll is leaving for the printer
 	Archive  bool // the knob was pressed on an empty roll: retire it
+	Sticker  bool // a plain NFC sticker, not a Bambu Lab tag
 }
 
 func optsFor(stateID *int64, amend bool, mode string, archive bool) scanOpts {
@@ -205,6 +210,27 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 	if err != nil {
 		return nil, badRequest{err}
 	}
+	return s.scanTag(tag, gross, opt)
+}
+
+// stickerPrefix starts the roll id of a roll known by a plain NFC sticker
+// and not a Bambu Lab tag. Such a sticker says nothing but its own
+// number, so what the roll is has to be typed in.
+const stickerPrefix = "nfc"
+
+// scanSticker handles a plain NFC sticker, by its number in hex. The first
+// time one is seen it makes a roll with nothing filled in.
+func (s *Server) scanSticker(uid string, gross *int, opt scanOpts) (*ScanResult, error) {
+	uid = strings.ToLower(strings.TrimSpace(uid))
+	if b, err := hex.DecodeString(uid); err != nil || len(b) < 4 || len(b) > 10 {
+		return nil, badRequest{errors.New("uid is not the hex number of a tag")}
+	}
+	opt.Sticker = true
+	return s.scanTag(&bambu.Tag{TagUID: uid, TrayUID: stickerPrefix + uid, Detail: "Unnamed roll", ColorHex: "808080ff",
+		NominalG: 1000, DiameterMM: 1.75}, gross, opt)
+}
+
+func (s *Server) scanTag(tag *bambu.Tag, gross *int, opt scanOpts) (*ScanResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -212,7 +238,11 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 	if err != nil {
 		return nil, err
 	}
-	id, created, adopted, err := s.store.UpsertTag(tag, guessForm(tag.NominalG, gross, st))
+	form := guessForm(tag.NominalG, gross, st)
+	if opt.Sticker {
+		form = "spool" // its weight when full is not known yet
+	}
+	id, created, adopted, err := s.store.UpsertTag(tag, form)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +250,7 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 	// purchases stack. Linking it gives it a cost and, when the invoice says
 	// so, settles whether it is a refill before a rack is chosen.
 	fromOrder := false
-	if created {
+	if created && !opt.Sticker {
 		item, err := s.store.MatchPending(tag.VariantID, tag.Detail)
 		if err != nil {
 			return nil, err
@@ -346,6 +376,8 @@ func (s *Server) scan(dump []byte, gross *int, opt scanOpts) (*ScanResult, error
 		res.Message = "Already in the inventory, not part of this shipment"
 	case opt.Receive && !fromOrder && !adopted:
 		res.Message = "Received, but not on any order"
+	case created && opt.Sticker:
+		res.Message = "New sticker. Say what this roll is on the web page."
 	case adopted:
 		res.Message = "Placed " + sp.Form + " now scanned"
 	case fromOrder:
@@ -394,6 +426,7 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Blocks  string   `json:"blocks"`   // hex of the tag's blocks from block 0
+		UID     string   `json:"uid"`      // instead of blocks: the number of a plain NFC sticker, in hex
 		WeightG *float64 `json:"weight_g"` // gross scale reading; omit when not weighed
 		StateID *int64   `json:"state_id"` // chosen on the station's knob; omit to let the server pick
 		Amend   bool     `json:"amend"`    // same placement re-sent with another state
@@ -413,7 +446,13 @@ func (s *Server) handleStationScan(w http.ResponseWriter, r *http.Request) {
 		g := int(*req.WeightG + 0.5)
 		gross = &g
 	}
-	res, err := s.scan(dump, gross, optsFor(req.StateID, req.Amend, s.mode.effective(req.Mode), req.Archive))
+	opt := optsFor(req.StateID, req.Amend, s.mode.effective(req.Mode), req.Archive)
+	var res *ScanResult
+	if req.Blocks == "" && req.UID != "" {
+		res, err = s.scanSticker(req.UID, gross, opt)
+	} else {
+		res, err = s.scan(dump, gross, opt)
+	}
 	s.writeScan(w, res, err)
 }
 
@@ -427,6 +466,7 @@ func (s *Server) handleLast(w http.ResponseWriter, r *http.Request) {
 // few fields and runs it through the same path a real scan takes.
 func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Sticker   string `json:"sticker"`    // the number of a plain NFC sticker: scan that and ignore the rest
 		TrayUID   string `json:"tray_uid"`   // blank makes a new spool
 		VariantID string `json:"variant_id"` // e.g. A00-K0
 		Detail    string `json:"detail"`
@@ -439,6 +479,11 @@ func (s *Server) handleSimScan(w http.ResponseWriter, r *http.Request) {
 		Archive   bool   `json:"archive"`
 	}
 	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Sticker != "" {
+		res, err := s.scanSticker(req.Sticker, req.GrossG, optsFor(req.StateID, req.Amend, s.mode.effective(req.Mode), req.Archive))
+		s.writeScan(w, res, err)
 		return
 	}
 	if req.TrayUID == "" {
@@ -526,8 +571,18 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ColorName     *string         `json:"color_name"`
-		ColorHex      *string         `json:"color_hex"` // RRGGBB or RRGGBBAA, for a roll whose tag gave none or the wrong one
+		ColorName *string `json:"color_name"`
+		ColorHex  *string `json:"color_hex"` // RRGGBB or RRGGBBAA, for a roll whose tag gave none or the wrong one
+		// What the roll is, for one known by a plain sticker; a Bambu Lab
+		// tag says these itself.
+		Detail        *string         `json:"detail"`   // the product, like "PolyTerra PLA"
+		Material      *string         `json:"material"` // PLA, PETG, ...
+		NominalG      *int            `json:"nominal_g"`
+		DryTempC      *int            `json:"dry_temp_c"`
+		DryHours      *int            `json:"dry_hours"`
+		HotendMinC    *int            `json:"hotend_min_c"`
+		HotendMaxC    *int            `json:"hotend_max_c"`
+		BedTempC      *int            `json:"bed_temp_c"`
 		Note          *string         `json:"note"`
 		Form          *string         `json:"form"`
 		Archived      *bool           `json:"archived"`
@@ -547,6 +602,35 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	var errs []error
 	do := func(q string, args ...any) { errs = append(errs, s.store.Exec(q, append(args, now(), id)...)) }
+	if req.Detail != nil || req.Material != nil || req.NominalG != nil || req.DryTempC != nil || req.DryHours != nil ||
+		req.HotendMinC != nil || req.HotendMaxC != nil || req.BedTempC != nil {
+		if !old.Custom {
+			fail(w, http.StatusUnprocessableEntity, "what this roll is comes from its Bambu Lab tag and cannot be changed")
+			return
+		}
+		if req.Detail != nil {
+			if d := strings.TrimSpace(*req.Detail); d != "" && len(d) <= 60 {
+				do(`UPDATE spools SET detail=?, updated_at=? WHERE id=?`, d)
+			} else {
+				fail(w, http.StatusBadRequest, "the filament needs a name of at most 60 characters")
+				return
+			}
+		}
+		if req.Material != nil {
+			do(`UPDATE spools SET material=?, updated_at=? WHERE id=?`, strings.ToUpper(strings.TrimSpace(*req.Material)))
+		}
+		for col, v := range map[string]*int{"nominal_g": req.NominalG, "dry_temp_c": req.DryTempC, "dry_hours": req.DryHours,
+			"hotend_min_c": req.HotendMinC, "hotend_max_c": req.HotendMaxC, "bed_temp_c": req.BedTempC} {
+			if v == nil {
+				continue
+			}
+			if *v < 0 || *v > 20000 || (col == "nominal_g" && *v == 0) {
+				fail(w, http.StatusBadRequest, "%s is out of range", col)
+				return
+			}
+			do(`UPDATE spools SET `+col+`=?, updated_at=? WHERE id=?`, *v)
+		}
+	}
 	if req.ColorName != nil {
 		do(`UPDATE spools SET color_name=?, updated_at=? WHERE id=?`, strings.TrimSpace(*req.ColorName))
 	}
@@ -970,12 +1054,19 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		st.PrinterCode = code // not sent: keep the one on file
 	}
 	st.PrinterHost, st.PrinterSerial, st.PrinterCode = strings.TrimSpace(st.PrinterHost), strings.TrimSpace(st.PrinterSerial), strings.TrimSpace(st.PrinterCode)
+	st.NotifyURL = strings.TrimSpace(st.NotifyURL)
 	switch {
 	case st.TareSpoolG < 0 || st.TareSpoolG > 5000 || st.TareRefillG < 0 || st.TareRefillG > 5000:
 		fail(w, http.StatusBadRequest, "tare weights must be 0-5000 g")
 		return
 	case st.EmptyBelowG < 0 || st.EmptyBelowG > 500 || st.EmptySpools < 0 || st.EmptySpools > 10000 || st.DryDays < 0 || st.DryDays > 3650:
 		fail(w, http.StatusBadRequest, "the empty limit must be 0-500 g and the drying limit 0-3650 days")
+		return
+	case st.AmsHumidPct < 0 || st.AmsHumidPct > 100:
+		fail(w, http.StatusBadRequest, "the filament unit's humidity level must be 0-100 percent")
+		return
+	case st.NotifyURL != "" && !strings.HasPrefix(st.NotifyURL, "http://") && !strings.HasPrefix(st.NotifyURL, "https://"):
+		fail(w, http.StatusBadRequest, "the address for notices must start with http:// or https://")
 		return
 	case st.RoomPct < 0 || st.RoomPct > 100:
 		fail(w, http.StatusBadRequest, "the room's humidity must be 0-100 percent")

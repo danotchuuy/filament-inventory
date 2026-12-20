@@ -54,6 +54,7 @@ Simulated scans take the same code path as real ones.
 - **Placement.** A rack holds spools, refills, or both. A spool seen for the first time gets the first free slot in a rack that takes its kind, in the order racks were added; what a rack holds can be changed later on the Racks page. It keeps that slot while it is out being printed, so scanning it again sends it back to the same place. Archiving a used-up spool frees the slot.
 - **Scan without weight.** If the platform reads under 30 g the scan only looks the spool up. Hold a tag to the reader to ask "where does this go?".
 - **Refills.** The tag does not say whether a roll is a bare refill, so for a roll with no purchase to go by, a first scan weighing about nominal + refill core is taken to be a refill and anything else a spool. Correct it with the knob or in the detail view. When you load a refill onto a spool, pick a spool state (or press **Loaded onto a spool**): it moves to a spool slot unless its rack holds both.
+- **Rolls that are not Bambu Lab's.** Stick a plain NFC sticker (NTAG213 or NTAG215, the common round ones) on the roll and put it on the station. A sticker carries nothing but its own number, so the first scan makes a roll called "Unnamed roll"; open it on the Inventory page and fill in the filament, material, colour, the weight it was sold as and its temperatures. After that it is weighed, placed and tracked like any other. Only stickers with a seven-byte number are taken this way, which is what NTAG ones have; Bambu Lab's tags have four-byte numbers, so a Bambu Lab tag read badly is never mistaken for one. The printer cannot read these stickers: in its filament unit such a roll shows as a slot it cannot read, and the roll's **Move to** menu says which slot it is in.
 - **Do I have enough.** Spools are matched on filament type and tag colour. The emptiest spool that still covers the job is offered first so part-used spools get finished. If no loaded spool is enough it says whether a refill is, or whether only the combined stock is.
 
 ### Measured weights
@@ -105,6 +106,15 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
     | ABS, ASA, PPS | 25% | 45 |
     | PLA and anything else | 30% | 90 |
 - **Backup.** Settings has a button to download the database. A copy is also written once a day to `backups/` in the data volume, and the last seven are kept. Invoice PDFs are in `invoices/` beside it.
+- **Notices.** Settings takes the address of an [ntfy](https://ntfy.sh) topic, or a Discord or Slack webhook, and the server then sends a short message when:
+  - a print finishes or stops, with the filament it used;
+  - a print pauses, with what the printer reports;
+  - a loaded roll will not last the print that has just started;
+  - a roll comes due for drying;
+  - a zone of the printer's filament unit reaches the humidity set for changing its desiccant (40% by default).
+
+  **Send a test** tries the address. With none set, nothing leaves the server.
+- **Will the rolls last.** When a print starts, the server works out what each loaded roll is asked for and compares it with what is left on the roll. The figures come from an uploaded sliced file of the same name, else from the file of that name on the printer's storage, else from MakerWorld. Another loaded roll of the same filament counts towards it, since the printer can carry on from that one. A roll that falls short is named on the Printer page, on the kiosk, and in a notice. A print with no figures to be found is not checked.
 
 ### Printer link
 
@@ -199,7 +209,7 @@ With nothing on the platform, hold the knob in for 2 seconds, clear the platform
 
 ## Kiosk screen
 
-`http://<server>:8080/kiosk.html` is a full-screen page for a monitor beside the station, such as a Raspberry Pi with a small display. After each scan it shows the roll, what is left on it and where it goes in large type, with buttons for the roll's state, **Take to the printer**, **Dried today** and **Archive**. Between scans it shows what is waiting to be scanned, in the printer, due for ordering and due for drying.
+`http://<server>:8080/kiosk.html` is a full-screen page for a monitor beside the station, such as a Raspberry Pi with a small display. After each scan it shows the roll, what is left on it and where it goes in large type, with buttons for the roll's state, **Take to the printer**, **Dried today** and **Archive**. While a print is running the idle screen also shows its name, progress, time left and a picture from the printer's camera taken every few seconds, with a warning when a loaded roll will not last it or a filament unit is damp. Between scans it shows what is waiting to be scanned, in the printer, due for ordering and due for drying.
 
 `kiosk-image/build.sh http://<server>:8080/kiosk.html` builds an SD card image for a Raspberry Pi 4 that boots straight into that page: Raspberry Pi OS Lite with no desktop, and Chromium full-screen under `cage`. It needs Linux with sudo and Docker (used to run the ARM setup under emulation). Write the resulting `.img.xz` to a card of 8 GB or more. The card's `bootfs` partition holds a `kiosk.txt` for the page address, Wi-Fi, screen rotation, time zone, an SSH key and how long the screen stays lit; it is applied at every boot. With the official touch display the backlight goes off after 10 minutes without a touch (`screen_off`, in minutes; 0 keeps it on) and the next touch wakes it without pressing anything on the page; so does scanning a spool at the station. The mouse pointer is hidden unless `pointer=1`. The `kiosk` user has no password, so remote login works only with that key.
 
@@ -222,7 +232,7 @@ Authorization: Bearer <STATION_TOKEN>        (only if the server has one)
 {"blocks": "<hex of tag blocks 0-19>", "weight_g": 1249.5}
 ```
 
-`weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; `"mode"` is `"receive"` while the station is receiving a shipment and `"checkout"` while rolls are being taken out; `"archive": true` retires the roll if it is empty; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
+For a plain NFC sticker, send `"uid"` with the sticker's number in hex in place of `"blocks"`. `weight_g` is optional. `state_id` sets the roll's state, and `"amend": true` marks a re-send of the same placement so no second weighing is logged; `"mode"` is `"receive"` while the station is receiving a shipment and `"checkout"` while rolls are being taken out; `"archive": true` retires the roll if it is empty; the response lists the `states` on offer. The response holds the spool, its `location` string and a `loc` object (`rack`, `side`, `row`, `slot`) for the display. The tag format follows the [Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
 
 ```
 POST /api/station/weight

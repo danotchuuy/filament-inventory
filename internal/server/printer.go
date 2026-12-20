@@ -58,6 +58,10 @@ type printerLink struct {
 	detail map[string]map[string]any // tray uid -> what the printer said about that roll
 	state  map[string]any            // everything the printer has sent since connecting, merged; for troubleshooting
 
+	lastState string    // the job state in the report before this one
+	started   *printJob // a job that has just started, waiting to have its rolls checked
+	paused    string    // the name of a job that has just paused, waiting to be said
+
 	lastLogged string // so a printer that is switched off does not fill the log
 }
 
@@ -229,7 +233,23 @@ func (p *printerLink) report(payload []byte) {
 		mergeInto(p.state, m)
 	}
 	done, percent := p.trackJob()
+	started, paused := p.started, p.paused
+	p.started, p.paused = nil, ""
+	problems := ""
+	if paused != "" {
+		problems = strings.Join(p.now().Errors, ", ")
+	}
 	p.mu.Unlock()
+	if started != nil {
+		go p.srv.checkJob(started)
+	}
+	if paused != "" {
+		text := paused + " is waiting at the printer."
+		if problems != "" {
+			text += " The printer reports: " + problems
+		}
+		p.srv.notify("Print paused", text)
+	}
 	if done != nil {
 		go func() {
 			if err := p.srv.recordPrint(done, percent); err != nil {

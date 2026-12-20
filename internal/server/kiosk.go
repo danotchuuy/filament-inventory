@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"math"
 	"net/http"
 	"sync"
@@ -124,6 +125,17 @@ func (s *Server) handleStationWeight(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"weight_g": g, "zero": s.scale.takeZero()})
 }
 
+// KioskPrint is the print that is running, for the kiosk's idle screen.
+type KioskPrint struct {
+	State        string   `json:"state"` // RUNNING, PREPARE or PAUSE
+	Job          string   `json:"job"`
+	Percent      int      `json:"percent"`
+	RemainingMin int      `json:"remaining_min"`
+	Layer        int      `json:"layer"`
+	Layers       int      `json:"layers"`
+	Short        []string `json:"short"` // loaded rolls that will not last it
+}
+
 type Kiosk struct {
 	Scan        *ScanResult `json:"scan"`    // the last scan, with the roll as it is now; null before the first
 	Version     string      `json:"version"` // the server's; the page reloads itself when this changes
@@ -136,6 +148,8 @@ type Kiosk struct {
 	NeedsDry    int         `json:"needs_dry"`    // open rolls due for drying
 	InPrinter   int         `json:"in_printer"`   // rolls checked out
 	EmptySpools int         `json:"empty_spools"` // empty reusable spools on hand
+	Print       *KioskPrint `json:"print"`        // the print that is running; null when none is
+	Damp        []string    `json:"damp"`         // filament units damp enough to want their desiccant changed
 }
 
 func (s *Server) handleKiosk(w http.ResponseWriter, r *http.Request) {
@@ -204,6 +218,22 @@ func (s *Server) handleKiosk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k.EmptySpools = st.EmptySpools
+	s.printer.mu.Lock()
+	n := s.printer.now()
+	s.printer.mu.Unlock()
+	k.Damp = []string{}
+	if n.Connected {
+		switch n.State {
+		case "RUNNING", "PREPARE", "PAUSE":
+			k.Print = &KioskPrint{State: n.State, Job: n.Job, Percent: n.Percent, RemainingMin: n.RemainingMin, Layer: n.Layer, Layers: n.Layers, Short: n.Short}
+		}
+		markDamp(n.Zones, st.AmsHumidPct)
+		for _, z := range n.Zones {
+			if z.Damp {
+				k.Damp = append(k.Damp, fmt.Sprintf("%s is at %.0f%% humidity: change the desiccant", zoneLabel(z), *z.HumidityPct))
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, k)
 }
 

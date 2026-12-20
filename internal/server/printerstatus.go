@@ -20,6 +20,7 @@ type PrinterZone struct {
 	HumidityPct *float64 `json:"humidity_pct"`
 	TempC       *float64 `json:"temp_c"`
 	Drying      bool     `json:"drying"`
+	Damp        bool     `json:"damp"` // at or above the humidity set for changing the desiccant
 }
 
 // PrinterNow is what the printer is doing, read out of its latest report.
@@ -42,6 +43,7 @@ type PrinterNow struct {
 	ActiveSlot    string        `json:"active_slot"`
 	Errors        []string      `json:"errors"`
 	Zones         []PrinterZone `json:"zones"`
+	Short         []string      `json:"short"` // loaded rolls that will not last the print that is running
 	Storage       string        `json:"storage"`
 	Camera        string        `json:"camera"` // what the printer says about a local video stream
 }
@@ -75,7 +77,10 @@ var speedNames = map[int64]string{1: "Silent", 2: "Standard", 3: "Sport", 4: "Lu
 // now reads the merged report. The caller holds p.mu.
 func (p *printerLink) now() PrinterNow {
 	p.countTrays()
-	n := PrinterNow{PrinterStatus: p.status, Errors: []string{}, Zones: []PrinterZone{}}
+	n := PrinterNow{PrinterStatus: p.status, Errors: []string{}, Zones: []PrinterZone{}, Short: []string{}}
+	if p.job != nil && len(p.job.Short) > 0 {
+		n.Short = p.job.Short
+	}
 	pr, _ := p.state["print"].(map[string]any)
 	if pr == nil {
 		return n
@@ -164,6 +169,9 @@ func (s *Server) handlePrinterNow(w http.ResponseWriter, r *http.Request) {
 	s.printer.mu.Lock()
 	n := s.printer.now()
 	s.printer.mu.Unlock()
+	if st, err := s.store.Settings(); err == nil {
+		markDamp(n.Zones, st.AmsHumidPct)
+	}
 	writeJSON(w, http.StatusOK, n)
 }
 

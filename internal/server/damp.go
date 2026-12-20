@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -179,6 +180,10 @@ func (s *Server) dampStep(at time.Time, zones []PrinterZone) error {
 		default:
 			count += h * rate
 		}
+		if st.DryDays > 0 && !p.Sealed && !p.NeedsDry && count > class.limitH(st.DryDays) {
+			s.notify("Roll needs drying", strings.TrimSpace(fmt.Sprintf("%s %s (%s) has taken up enough moisture to want drying: %d °C for %d h.",
+				p.Detail, p.ColorName, whereText(p), p.DryTempC, p.DryHours)))
+		}
 		q, args := `UPDATE spools SET damp_h = ?, damp_at = ?, damp_rate = ? WHERE id = ?`, []any{count, stamp, rate, p.ID}
 		if dried {
 			q, args = `UPDATE spools SET damp_h = ?, damp_at = ?, damp_rate = ?, dried_at = ? WHERE id = ?`, []any{count, stamp, rate, stamp, p.ID}
@@ -219,9 +224,24 @@ func (s *Server) dampZones() []PrinterZone {
 func (s *Server) dampLoop() {
 	for {
 		time.Sleep(time.Minute)
-		if err := s.dampStep(time.Now(), s.dampZones()); err != nil {
+		zones := s.dampZones()
+		s.checkDamp(zones)
+		if err := s.dampStep(time.Now(), zones); err != nil {
 			log.Printf("moisture count: %v", err)
 		}
 		time.Sleep(4 * time.Minute)
 	}
+}
+
+// whereText says where a roll is, for a notice.
+func whereText(p *Spool) string {
+	switch {
+	case p.InPrinter && p.PrinterSlot != "":
+		return "in the printer, " + p.PrinterSlot
+	case p.InPrinter:
+		return "in the printer"
+	case p.Location != "":
+		return p.Location
+	}
+	return "not placed"
 }

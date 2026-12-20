@@ -116,7 +116,7 @@ async function spoolDialog(id) {
   free.push(...unread.map(u => `<option value="printer:${esc(u)}">Printer: ${esc(u)} (the printer cannot read its tag)</option>`));
   const others = same_filament.filter(o => o.form !== s.form || o.form === 'refill');
   dlg.innerHTML = `
-    <h2>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span>${s.archived ? ' <span class="badge">archived</span>' : ''}${s.unscanned ? ' <span class="badge">not scanned yet</span>' : ''}</h2>
+    <h2>${sw(s)}${name(s)} <span class="badge">${esc(s.form)}</span>${s.archived ? ' <span class="badge">archived</span>' : ''}${s.unscanned ? ' <span class="badge">not scanned yet</span>' : ''}${s.custom ? ' <span class="badge" title="Known by a plain NFC sticker, not a Bambu Lab tag">sticker</span>' : ''}</h2>
     <div class="bigloc">${where(s)}</div>
     <dl>
       <dt>Remaining</dt><dd>${grams(s)}${s.percent == null ? '' : ` of ${s.nominal_g} g (${s.percent}%)`}</dd>
@@ -139,6 +139,15 @@ async function spoolDialog(id) {
       <label>Scale reading (g) <input id="d-gross" type="number" min="0" style="width:110px" value="${s.gross_g ?? ''}"></label>
       <label>Empty weight (g) <input id="d-tare" type="number" min="0" style="width:110px" placeholder="${s.tare_g}" value="${s.tare_override_g ?? ''}"></label>
     </div>
+    ${s.custom ? `<div class="row" style="margin-top:10px" title="This roll is known by a plain NFC sticker, so what it is is typed in here">
+      <label>Filament <input id="c-detail" value="${esc(s.detail)}" maxlength="60" placeholder="Brand and product" style="width:220px"></label>
+      <label>Material <input id="c-material" value="${esc(s.material)}" placeholder="PLA" style="width:90px" list="c-materials"><datalist id="c-materials">${['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'PC', 'PA', 'PVA'].map(m => `<option value="${m}">`).join('')}</datalist></label>
+      <label>Sold as (g) <input id="c-nominal" type="number" min="1" value="${s.nominal_g}" style="width:90px"></label>
+      <label>Nozzle (°C) <span class="nowrap"><input id="c-hmin" type="number" min="0" value="${s.hotend_min_c}" style="width:70px"> – <input id="c-hmax" type="number" min="0" value="${s.hotend_max_c}" style="width:70px"></span></label>
+      <label>Bed (°C) <input id="c-bed" type="number" min="0" value="${s.bed_temp_c}" style="width:70px"></label>
+      <label>Dry at (°C) <input id="c-dtemp" type="number" min="0" value="${s.dry_temp_c}" style="width:70px"></label>
+      <label>for (h) <input id="c-dhours" type="number" min="0" value="${s.dry_hours}" style="width:70px"></label>
+    </div>` : ''}
     <div class="row" style="margin-top:10px">
       <label>Cost when new <input id="d-cost" type="number" min="0" step="0.01" style="width:110px" value="${s.cost_cents == null ? '' : (s.cost_cents / 100).toFixed(2)}"></label>
       <label>From purchase <select id="d-item"><option value="">None</option>${pendingOpts.join('')}</select></label>
@@ -163,6 +172,11 @@ async function spoolDialog(id) {
   $('#d-hex').oninput = e => { e.target.dataset.touched = '1'; };
   $('#d-save').onclick = guard(async () => {
     const patch = { color_name: $('#d-color').value, note: $('#d-note').value };
+    if (s.custom) {
+      for (const [f, el, cur] of [['detail', '#c-detail', s.detail], ['material', '#c-material', s.material]]) if ($(el).value.trim() !== cur) patch[f] = $(el).value;
+      for (const [f, el, cur] of [['nominal_g', '#c-nominal', s.nominal_g], ['hotend_min_c', '#c-hmin', s.hotend_min_c], ['hotend_max_c', '#c-hmax', s.hotend_max_c],
+        ['bed_temp_c', '#c-bed', s.bed_temp_c], ['dry_temp_c', '#c-dtemp', s.dry_temp_c], ['dry_hours', '#c-dhours', s.dry_hours]]) if (Number($(el).value) !== cur) patch[f] = Number($(el).value);
+    }
     if ($('#d-hex').value.slice(1).toLowerCase() !== (s.color_hex || '').slice(0, 6).toLowerCase() && $('#d-hex').dataset.touched) patch.color_hex = $('#d-hex').value.slice(1);
     const g = $('#d-gross').value, t = $('#d-tare').value;
     if (g !== '' && Number(g) !== s.gross_g) patch.gross_g = Number(g);
@@ -638,7 +652,7 @@ async function station() {
   $('#s-go').onclick = guard(async () => {
     const uid = $('#s-uid').value, known = spools.find(s => s.tray_uid === uid), g = $('#s-gross').value;
     await api('POST', 'sim/scan', {
-      tray_uid: uid, detail: known ? known.detail : $('#s-detail').value,
+      sticker: uid.startsWith('nfc') ? uid.slice(3) : '', tray_uid: uid, detail: known ? known.detail : $('#s-detail').value,
       color_hex: known ? known.color_hex : $('#s-color').value.slice(1),
       nominal_g: known ? known.nominal_g : Number($('#s-nom').value), gross_g: g === '' ? null : Number(g),
       state_id: $('#s-state').value === '' ? null : Number($('#s-state').value), mode: $('#s-mode').value,
@@ -675,7 +689,14 @@ async function settings() {
       <label title="Goes up when an empty spool is archived, down when a refill is loaded onto one">Empty spools on hand <input id="g-spools" type="number" min="0" value="${st.empty_spools}" style="width:90px"></label>
       <label title="How long PETG may sit in air at 50% humidity after it was opened or last dried. Other filaments scale from it: nylon and PVA a fifteenth, TPU and PC a quarter, ABS and ASA one and a half times, PLA three times. Time in an unopened or kept-dry state does not count, and time in the printer counts by the humidity there. 0 turns it off">Flag PETG for drying after (days at 50% humidity) <input id="g-dry" type="number" min="0" value="${st.dry_days}" style="width:90px"></label>
       <label title="The relative humidity where open rolls sit outside the printer. A roll gains nothing below its material's safe level: 10% for nylon and PVA, 15% for TPU and PC, 20% for PETG, 25% for ABS and ASA, 30% for PLA">Room humidity (%) <input id="g-room" type="number" min="0" max="100" value="${st.room_pct}" style="width:90px"></label>
+      <label title="A zone of the printer's filament unit at or above this humidity is marked as wanting its desiccant changed; 0 for no warning">Filament unit is damp at (%) <input id="g-ams" type="number" min="0" max="100" value="${st.ams_humid_pct}" style="width:90px"></label>
       <button class="primary" id="g-save">Save</button>
+    </div></div>
+    <div class="panel"><h2>Notices</h2>
+    <p class="muted">Sends a short message when a print finishes, stops or pauses, when a loaded roll will not last the print that has just started, when a roll comes due for drying, and when the printer's filament unit grows damp. Give the address of an <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> topic (like https://ntfy.sh/a-name-only-you-know), or a Discord or Slack webhook. Leave it empty to send nothing.</p>
+    <div class="row">
+      <label>Send notices to <input id="n-url" value="${esc(st.notify_url)}" placeholder="https://ntfy.sh/…" style="width:420px" autocomplete="off"></label>
+      <button class="primary" id="n-save">Save</button><button id="n-test">Send a test</button>
     </div></div>
     <div class="panel"><h2>Printer link</h2>
     <p class="muted">Watches what a Bambu Lab printer has loaded, over the local network, so a tagged roll is marked as in the printer when it is loaded and loses that mark when it is removed. The address is the printer's IP; the serial number and LAN access code are in the printer's network settings.</p>
@@ -703,9 +724,11 @@ async function settings() {
   document.querySelectorAll('.p-add').forEach(b => { b.onclick = addRolls(b.dataset.uid); });
   if ($('#p-add-all')) $('#p-add-all').onclick = addRolls('');
   $('#g-save').onclick = guard(async () => {
-    await api('PUT', 'settings', { empty_below_g: Number($('#g-empty').value), empty_spools: Number($('#g-spools').value), dry_days: Number($('#g-dry').value), room_pct: Number($('#g-room').value) });
+    await api('PUT', 'settings', { empty_below_g: Number($('#g-empty').value), empty_spools: Number($('#g-spools').value), dry_days: Number($('#g-dry').value), room_pct: Number($('#g-room').value), ams_humid_pct: Number($('#g-ams').value) });
     toast('Saved');
   });
+  $('#n-save').onclick = guard(async () => { await api('PUT', 'settings', { notify_url: $('#n-url').value }); toast('Saved'); });
+  $('#n-test').onclick = guard(async () => { await api('PUT', 'settings', { notify_url: $('#n-url').value }); await api('POST', 'notify/test'); toast('Sent'); });
   $('#p-link').onclick = guard(async () => {
     const body = { printer_host: $('#p-host').value, printer_serial: $('#p-serial').value };
     if ($('#p-code').value) body.printer_code = $('#p-code').value;
@@ -837,6 +860,7 @@ async function printer() {
       ${busy || n.state === 'FAILED' ? `<div style="background:#e5e7eb;border-radius:6px;height:14px;overflow:hidden;margin:6px 0 10px"><div style="background:${n.state === 'FAILED' ? '#b91c1c' : '#2563eb'};height:100%;width:${Math.min(Math.max(n.percent, 0), 100)}%"></div></div>
         <p>${n.percent}%${n.layers ? ` · layer ${n.layer} of ${n.layers}` : ''}${busy && n.remaining_min ? ` · ${left(n.remaining_min)} left, done about ${esc(new Date(Date.now() + n.remaining_min * 60000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}` : ''}</p>` : ''}
       ${n.errors.length ? `<p><b>Printer reports a problem:</b> ${n.errors.map(esc).join(', ')}</p>` : ''}
+      ${n.short.length ? `<p><span class="badge warn">will run out</span> ${n.short.map(esc).join('; ')}</p>` : ''}
       <dl><dt>Nozzle</dt><dd>${deg(n.nozzle_c, n.nozzle_target_c)}${n.nozzle ? ` <span class="muted">${esc(n.nozzle)}</span>` : ''}</dd>
         <dt>Bed</dt><dd>${deg(n.bed_c, n.bed_target_c)}</dd>
         ${n.chamber_c == null ? '' : `<dt>Chamber</dt><dd>${deg(n.chamber_c)}</dd>`}
@@ -849,7 +873,7 @@ async function printer() {
       ${n.trays.length ? `<table><thead><tr><th>Slot</th><th>Roll</th><th class="num">Left</th></tr></thead><tbody>${n.trays.map(t => `<tr><td class="nowrap">${t.slot === n.active_slot ? '<b>' + esc(t.slot) + '</b> <span class="muted">feeding</span>' : esc(t.slot)}</td>
         <td>${t.spool_id ? esc(t.name) : `${t.color_hex ? hexSw(t.color_hex) : ''}${esc(t.filament || 'Unknown roll')} <span class="muted">not in the inventory</span>`}</td>
         <td class="num nowrap">${rolls[t.spool_id] ? grams(rolls[t.spool_id]) : t.remain_g != null ? `<span class="muted" title="The printer's count since this roll was loaded; it starts every roll at full">${t.remain_g} g by the printer's count</span>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tagged rolls loaded.</div>'}
-      ${n.zones.map(z => `<p class="muted">${esc(z.slots.length && z.slots.every(x => x.includes(' / Slot ')) ? 'Slots ' + z.slots.map(x => x.split(' / Slot ')[1]).join(', ') : z.slots.join(', '))}: ${[z.humidity_pct == null ? '' : Math.round(z.humidity_pct) + '% humidity', z.temp_c == null ? '' : Math.round(z.temp_c) + '°C', z.drying ? 'drying' : ''].filter(Boolean).join(', ')}</p>`).join('')}</div>`;
+      ${n.zones.map(z => `<p class="muted">${esc(z.slots.length && z.slots.every(x => x.includes(' / Slot ')) ? 'Slots ' + z.slots.map(x => x.split(' / Slot ')[1]).join(', ') : z.slots.join(', '))}: ${[z.humidity_pct == null ? '' : Math.round(z.humidity_pct) + '% humidity', z.temp_c == null ? '' : Math.round(z.temp_c) + '°C', z.drying ? 'drying' : ''].filter(Boolean).join(', ')}${z.damp ? ' <span class="badge warn">change the desiccant</span>' : ''}</p>`).join('')}</div>`;
   };
   // One picture is fetched first, so a printer that offers none leaves the
   // panel hidden; after that the picture element takes the moving stream.

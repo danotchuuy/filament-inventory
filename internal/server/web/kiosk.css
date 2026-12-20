@@ -83,3 +83,16 @@ main { flex: 1; display: flex; flex-direction: column; gap: .45em; padding: .5em
 .need .v { flex: 1.5 1 0; min-width: 0; text-align: right; font-size: .9em; }
 .need .v b { display: block; font-size: 1.15em; }
 .need .v .muted { font-size: .85em; }
+
+/* The print that is running, on the idle screen. */
+#print { display: flex; align-items: center; gap: .7em; width: 100%; background: var(--panel); border: 2px solid var(--line); border-radius: .6em; padding: .4em .6em; text-align: left; min-height: 0; }
+#print[hidden] { display: none; }
+#cam { height: clamp(90px, 24vh, 300px); border-radius: .4em; flex: none; }
+#pinfo { flex: 1; min-width: 0; }
+#pinfo .muted { color: var(--muted); font-weight: 400; }
+.pstate { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pstate.paused { color: var(--warn); }
+.pbar { background: var(--line); border-radius: .4em; height: .55em; overflow: hidden; margin: .3em 0; }
+.pbar i { display: block; height: 100%; background: var(--go); }
+.pline { font-size: .8em; }
+.alertline { color: var(--warn); font-weight: 600; font-size: .8em; }
