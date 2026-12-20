@@ -125,7 +125,7 @@ async function spoolDialog(id) {
       <dt>Cost</dt><dd>${s.cost_cents == null ? '<span class="muted">not known</span>' : `${esc(money(s.cost_cents))} new${s.value_cents == null ? '' : `, ${esc(money(s.value_cents))} of filament left`}`}</dd>
       <dt>Print temps</dt><dd>nozzle ${s.hotend_min_c}–${s.hotend_max_c} °C, bed ${s.bed_temp_c} °C</dd>
       <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h${s.dried_at ? ` · last dried ${esc(new Date(s.dried_at).toLocaleDateString())}` : ''}${s.opened_at ? ` · opened ${esc(new Date(s.opened_at).toLocaleDateString())}` : ''}${s.needs_dry ? ' <span class="badge warn">needs drying</span>' : ''}</dd>
-      ${s.damp_pct == null ? '' : `<dt>Moisture</dt><dd><span title="Counted from when it was opened or last dried: time in room air in full, time in the printer by the humidity there, time in a kept-dry state not at all. The limit is for ${esc(s.damp_class)}.">${Math.min(s.damp_pct, 999)}% of the way to needing drying</span> <span class="muted">· ${s.damp_rate === 0 ? 'not adding to it where it is now' : s.damp_rate === 1 ? 'adding to it as room air does' : `adding to it at ${Math.round(s.damp_rate * 100)}% of the speed of room air`}</span></dd>`}
+      ${s.damp_pct == null ? '' : `<dt>Moisture</dt><dd><span title="Counted from when it was opened or last dried: time in the room by the humidity set for it in Settings, time in the printer by the humidity there, time in a kept-dry state not at all. The limit is for ${esc(s.damp_class)}.">${Math.min(s.damp_pct, 999)}% of the way to needing drying</span> <span class="muted">· ${s.damp_rate === 0 ? 'not adding to it where it is now' : `adding to it at ${Math.round(s.damp_rate * 100)}% of the speed of air at 50% humidity`}</span></dd>`}
       <dt>Made</dt><dd>${esc(s.produced_at) || '—'}</dd>
       <dt>Tag</dt><dd class="muted">${esc(s.material_id)} ${esc(s.variant_id)} · #${esc(s.color_hex)} · ${esc(s.tray_uid.slice(0, 12))}…</dd>
     </dl>
@@ -673,7 +673,8 @@ async function settings() {
     <div class="row">
       <label title="A weighed roll with this little filament left is offered for archiving">Count as empty at or below (g) <input id="g-empty" type="number" min="0" value="${st.empty_below_g}" style="width:90px"></label>
       <label title="Goes up when an empty spool is archived, down when a refill is loaded onto one">Empty spools on hand <input id="g-spools" type="number" min="0" value="${st.empty_spools}" style="width:90px"></label>
-      <label title="How long PETG may sit in room air after it was opened or last dried. Other filaments scale from it: nylon and PVA a fifteenth, TPU and PC a quarter, ABS and ASA one and a half times, PLA three times. Time in an unopened or kept-dry state does not count, and time in the printer counts by the humidity there. 0 turns it off">Flag PETG for drying after (days in room air) <input id="g-dry" type="number" min="0" value="${st.dry_days}" style="width:90px"></label>
+      <label title="How long PETG may sit in air at 50% humidity after it was opened or last dried. Other filaments scale from it: nylon and PVA a fifteenth, TPU and PC a quarter, ABS and ASA one and a half times, PLA three times. Time in an unopened or kept-dry state does not count, and time in the printer counts by the humidity there. 0 turns it off">Flag PETG for drying after (days at 50% humidity) <input id="g-dry" type="number" min="0" value="${st.dry_days}" style="width:90px"></label>
+      <label title="The relative humidity where open rolls sit outside the printer. A roll gains nothing below its material's safe level: 10% for nylon and PVA, 15% for TPU and PC, 20% for PETG, 25% for ABS and ASA, 30% for PLA">Room humidity (%) <input id="g-room" type="number" min="0" max="100" value="${st.room_pct}" style="width:90px"></label>
       <button class="primary" id="g-save">Save</button>
     </div></div>
     <div class="panel"><h2>Printer link</h2>
@@ -702,7 +703,7 @@ async function settings() {
   document.querySelectorAll('.p-add').forEach(b => { b.onclick = addRolls(b.dataset.uid); });
   if ($('#p-add-all')) $('#p-add-all').onclick = addRolls('');
   $('#g-save').onclick = guard(async () => {
-    await api('PUT', 'settings', { empty_below_g: Number($('#g-empty').value), empty_spools: Number($('#g-spools').value), dry_days: Number($('#g-dry').value) });
+    await api('PUT', 'settings', { empty_below_g: Number($('#g-empty').value), empty_spools: Number($('#g-spools').value), dry_days: Number($('#g-dry').value), room_pct: Number($('#g-room').value) });
     toast('Saved');
   });
   $('#p-link').onclick = guard(async () => {

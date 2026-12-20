@@ -13,7 +13,8 @@ import (
 // air and the thirstier the plastic. Each roll carries a count of hours
 // spent in room air, or the equal of it: time in a sealed or kept-dry
 // state adds nothing, time in the printer's filament unit adds by the
-// humidity the unit reports, and time anywhere else adds in full. A roll
+// humidity the unit reports, and time anywhere else adds by the humidity
+// of the room, which is a setting. A roll
 // is due for drying when the count passes the limit for its material.
 
 // A dampClass is how one family of materials takes up moisture.
@@ -27,8 +28,9 @@ type dampClass struct {
 	Share float64
 }
 
-// roomPct is the humidity room air is taken to have. Nothing measures it.
-const roomPct = 50
+// refPct is the humidity the limits are given for: a material's days are
+// days in air this damp. The room's own humidity is a setting.
+const refPct = 50
 
 // These are rules of thumb, not manufacturers' figures.
 var (
@@ -71,9 +73,9 @@ func (c dampClass) limitH(days int) float64 {
 }
 
 // rate is how fast the count runs in air of the given humidity, against
-// room air as 1.
+// air at refPct as 1.
 func (c dampClass) rate(humidityPct float64) float64 {
-	return min(max((humidityPct-c.SafePct)/(roomPct-c.SafePct), 0), 2)
+	return min(max((humidityPct-c.SafePct)/(refPct-c.SafePct), 0), 2)
 }
 
 // needsDry reports whether an open roll has taken up enough moisture to
@@ -99,8 +101,9 @@ func zoneFor(slot string, zones []PrinterZone) *PrinterZone {
 
 // dampRate is how fast a roll's count runs where it is now, and whether
 // it is being dried there.
-func dampRate(p *Spool, zones []PrinterZone) (rate float64, drying bool) {
+func dampRate(p *Spool, zones []PrinterZone, roomPct int) (rate float64, drying bool) {
 	class := dampClassOf(p.Material, p.Detail)
+	room := class.rate(float64(roomPct))
 	if p.InPrinter {
 		// In the printer the wrapping or bag is off, whatever state the
 		// roll was last weighed in.
@@ -112,12 +115,12 @@ func dampRate(p *Spool, zones []PrinterZone) (rate float64, drying bool) {
 				return class.rate(*z.HumidityPct), false
 			}
 		}
-		return 1, false
+		return room, false
 	}
 	if p.Sealed || p.KeptDry {
 		return 0, false
 	}
-	return 1, false
+	return room, false
 }
 
 // dampStep moves every roll's count on to the given time. zones are the
@@ -134,7 +137,7 @@ func (s *Server) dampStep(at time.Time, zones []PrinterZone) error {
 	stamp := at.UTC().Format(time.RFC3339)
 	for i := range rolls {
 		p := &rolls[i]
-		rate, drying := dampRate(p, zones)
+		rate, drying := dampRate(p, zones, st.RoomPct)
 		class := dampClassOf(p.Material, p.Detail)
 		count, dried := p.DampH, false
 		var since time.Time

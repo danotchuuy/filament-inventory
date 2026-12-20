@@ -140,6 +140,7 @@ type Settings struct {
 	TareRefillG int `json:"tare_refill_g"`
 	EmptyBelowG int `json:"empty_below_g"` // a weighed roll with this little left is taken to be used up
 	EmptySpools int `json:"empty_spools"`  // empty reusable spools on hand, for loading refills onto
+	RoomPct     int `json:"room_pct"`      // the relative humidity of the room the open rolls sit in
 	DryDays     int `json:"dry_days"`      // how long a moisture-sensitive roll may sit open before it is flagged
 
 	// The printer whose AMS is watched over the local network.
@@ -402,7 +403,7 @@ func migrateRackKinds(db *sql.DB) error {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) Settings() (Settings, error) {
-	st := Settings{TareSpoolG: 250, TareRefillG: 35, EmptyBelowG: 15, DryDays: 30}
+	st := Settings{TareSpoolG: 250, TareRefillG: 35, EmptyBelowG: 15, DryDays: 30, RoomPct: 50}
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
 		return st, err
@@ -425,6 +426,8 @@ func (s *Store) Settings() (Settings, error) {
 			st.EmptySpools = n
 		case "dry_days":
 			st.DryDays = n
+		case "room_pct":
+			st.RoomPct = n
 		case "printer_host":
 			st.PrinterHost = v
 		case "printer_serial":
@@ -439,7 +442,7 @@ func (s *Store) Settings() (Settings, error) {
 
 func (s *Store) SaveSettings(st Settings) error {
 	for k, v := range map[string]string{"tare_spool_g": strconv.Itoa(st.TareSpoolG), "tare_refill_g": strconv.Itoa(st.TareRefillG),
-		"empty_below_g": strconv.Itoa(st.EmptyBelowG), "empty_spools": strconv.Itoa(st.EmptySpools), "dry_days": strconv.Itoa(st.DryDays),
+		"empty_below_g": strconv.Itoa(st.EmptyBelowG), "empty_spools": strconv.Itoa(st.EmptySpools), "dry_days": strconv.Itoa(st.DryDays), "room_pct": strconv.Itoa(st.RoomPct),
 		"printer_host": st.PrinterHost, "printer_serial": st.PrinterSerial, "printer_code": st.PrinterCode} {
 		if _, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {

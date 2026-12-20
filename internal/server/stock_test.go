@@ -248,6 +248,22 @@ func TestMoisture(t *testing.T) {
 	if sp := roll(); sp.DampH != 0 || sp.DriedAt == nil || sp.NeedsDry {
 		t.Errorf("a full drying run: %v h, dried %v, due %v", sp.DampH, sp.DriedAt, sp.NeedsDry)
 	}
+	// Out of the printer and uncovered in a room at 30%%, PETG counts at
+	// a third of the speed; at 20%% it gains nothing.
+	if _, err := srv.applyTrays(map[string]string{}, map[string]string{"AMS 1 / Slot 2": "empty"}); err != nil {
+		t.Fatal(err)
+	}
+	c.do("PATCH", "/api/spools/"+itoa(id), map[string]any{"state_id": stateID(t, c, "Partial spool, no cover")}, nil)
+	c.do("PUT", "/api/settings", map[string]any{"room_pct": 30}, nil)
+	step(0)
+	if sp := step(3); sp.InPrinter || !near(sp.DampH, 24) {
+		t.Errorf("3 days in a 30%% room: in printer %v, %v h", sp.InPrinter, sp.DampH)
+	}
+	c.do("PUT", "/api/settings", map[string]any{"room_pct": 20}, nil)
+	step(0)
+	if sp := step(30); !near(sp.DampH, 24) {
+		t.Errorf("30 days in a 20%% room: %v h", sp.DampH)
+	}
 	// Marking it dried by hand clears the count too.
 	zone.Drying = false
 	step(5)

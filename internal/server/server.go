@@ -977,6 +977,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	case st.EmptyBelowG < 0 || st.EmptyBelowG > 500 || st.EmptySpools < 0 || st.EmptySpools > 10000 || st.DryDays < 0 || st.DryDays > 3650:
 		fail(w, http.StatusBadRequest, "the empty limit must be 0-500 g and the drying limit 0-3650 days")
 		return
+	case st.RoomPct < 0 || st.RoomPct > 100:
+		fail(w, http.StatusBadRequest, "the room's humidity must be 0-100 percent")
+		return
 	case strings.ContainsAny(st.PrinterHost+st.PrinterSerial, " /#+"):
 		fail(w, http.StatusBadRequest, "the printer address and serial number must not contain spaces or / # +")
 		return

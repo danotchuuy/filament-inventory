@@ -90,14 +90,14 @@ Colour names are a rough guess from the tag's RGB value (the tag has no name). E
 
 - **To Order.** Set how much of each filament to keep on hand. The page lists every filament below its minimum and how many 1 kg rolls would cover the gap, after counting rolls already waiting on the Purchases page.
 - **Usage.** Each month's use by filament, in grams and cost: the drop between one weighing of a roll and its next. It starts from the first weighing made with version 0.9.
-- **Drying.** A roll's detail view shows the drying temperature and time from its tag and has a **Dried today** button. Each open roll carries a moisture count: the time it has spent in room air, or the equal of it, since it was opened or last dried. It is flagged as needing drying when the count passes the limit for its material.
+- **Drying.** A roll's detail view shows the drying temperature and time from its tag and has a **Dried today** button. Each open roll carries a moisture count: the time it has spent in air at 50% humidity, or the equal of it, since it was opened or last dried. It is flagged as needing drying when the count passes the limit for its material.
   - Time in an unopened state, or in a state marked **Kept dry** in Settings (a vacuum bag with desiccant), adds nothing.
-  - Time in the printer adds by the humidity the filament unit reports for the roll's slot: nothing at or below the material's safe humidity, as much as room air at 50%, in proportion between, and up to twice as much above. The last reading is kept while the printer is off. A slot with no reading counts as room air.
-  - Time anywhere else counts as room air. Nothing measures the room; it is taken to be at 50%.
+  - Time in the printer adds by the humidity the filament unit reports for the roll's slot: nothing at or below the material's safe humidity, in full at 50%, in proportion between, and up to twice as much above. The last reading is kept while the printer is off. A slot with no reading counts as the room.
+  - Time anywhere else counts by the **Room humidity** in Settings (50% until it is set), on the same scale. Nothing measures the room.
   - A drying run in the filament unit takes the count down, a full run by the hours on the roll's tag clearing it and marking the roll dried.
-  - The limit in Settings is the days PETG may spend in room air (30 by default). The others scale from it. These are rules of thumb, not manufacturers' figures:
+  - The limit in Settings is the days PETG may spend in air at 50% humidity (30 by default). The others scale from it. These are rules of thumb, not manufacturers' figures:
 
-    | Material | Safe humidity | Days in room air |
+    | Material | Safe humidity | Days at 50% humidity |
     |---|---|---|
     | Nylon (PA, PPA), PVA, BVOH | 10% | 2 |
     | TPU, PC | 15% | 7 |
