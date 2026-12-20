@@ -666,7 +666,7 @@ func (s *Server) handlePatchSpool(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Dried != nil {
 		if *req.Dried {
-			do(`UPDATE spools SET dried_at=?, updated_at=? WHERE id=?`, now())
+			do(`UPDATE spools SET dried_at=?, damp_h=0, updated_at=? WHERE id=?`, now())
 		} else {
 			do(`UPDATE spools SET dried_at=NULL, updated_at=? WHERE id=?`)
 		}

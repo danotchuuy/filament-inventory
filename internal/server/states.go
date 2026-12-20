@@ -17,11 +17,12 @@ type State struct {
 	TareG  int    `json:"tare_g"` // everything on the scale that is not filament
 	Sealed bool   `json:"sealed"` // unopened: holds its full nominal weight whatever the scale says
 	Used   bool   `json:"used"`   // part-used: what a roll coming back from the printer is in
+	Dry    bool   `json:"dry"`    // keeps moisture out, as a vacuum bag with desiccant does: time in it does not count towards drying
 	Sort   int    `json:"sort"`
 }
 
 func (s *Store) States() ([]State, error) {
-	rows, err := s.db.Query(`SELECT id, name, form, tare_g, sealed, used, sort FROM states ORDER BY sort, id`)
+	rows, err := s.db.Query(`SELECT id, name, form, tare_g, sealed, used, dry, sort FROM states ORDER BY sort, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +30,7 @@ func (s *Store) States() ([]State, error) {
 	out := []State{}
 	for rows.Next() {
 		var st State
-		if err := rows.Scan(&st.ID, &st.Name, &st.Form, &st.TareG, &st.Sealed, &st.Used, &st.Sort); err != nil {
+		if err := rows.Scan(&st.ID, &st.Name, &st.Form, &st.TareG, &st.Sealed, &st.Used, &st.Dry, &st.Sort); err != nil {
 			return nil, err
 		}
 		out = append(out, st)
@@ -54,11 +55,11 @@ func (s *Store) seedStates() error {
 		{Name: "New spool, unwrapped", Form: "spool", TareG: st.TareSpoolG},
 		{Name: "New refill, unwrapped", Form: "refill", TareG: st.TareRefillG},
 		{Name: "Partial spool, no cover", Form: "spool", TareG: st.TareSpoolG, Used: true},
-		{Name: "Partial spool, aftermarket bag", Form: "spool", TareG: st.TareSpoolG, Used: true},
+		{Name: "Partial spool, aftermarket bag", Form: "spool", TareG: st.TareSpoolG, Used: true, Dry: true},
 	}
 	for i, d := range defaults {
-		if _, err := s.db.Exec(`INSERT INTO states(name, form, tare_g, sealed, used, sort) VALUES(?,?,?,?,?,?)`,
-			d.Name, d.Form, d.TareG, d.Sealed, d.Used, (i+1)*10); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO states(name, form, tare_g, sealed, used, dry, sort) VALUES(?,?,?,?,?,?,?)`,
+			d.Name, d.Form, d.TareG, d.Sealed, d.Used, d.Dry, (i+1)*10); err != nil {
 			return err
 		}
 	}
@@ -177,8 +178,8 @@ func (s *Server) handleAddState(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &st) || !validState(w, &st) {
 		return
 	}
-	if err := s.store.Exec(`INSERT INTO states(name, form, tare_g, sealed, used, sort)
-		VALUES(?,?,?,?,?, (SELECT COALESCE(MAX(sort), 0) + 10 FROM states))`, st.Name, st.Form, st.TareG, st.Sealed, st.Used); err != nil {
+	if err := s.store.Exec(`INSERT INTO states(name, form, tare_g, sealed, used, dry, sort)
+		VALUES(?,?,?,?,?,?, (SELECT COALESCE(MAX(sort), 0) + 10 FROM states))`, st.Name, st.Form, st.TareG, st.Sealed, st.Used, st.Dry); err != nil {
 		failErr(w, err)
 		return
 	}
@@ -192,7 +193,7 @@ func (s *Server) handlePutState(w http.ResponseWriter, r *http.Request) {
 	}
 	// Rolls in this state follow it if it changes between spool and refill.
 	err := errors.Join(
-		s.store.Exec(`UPDATE states SET name = ?, form = ?, tare_g = ?, sealed = ?, used = ? WHERE id = ?`, st.Name, st.Form, st.TareG, st.Sealed, st.Used, pathID(r)),
+		s.store.Exec(`UPDATE states SET name = ?, form = ?, tare_g = ?, sealed = ?, used = ?, dry = ? WHERE id = ?`, st.Name, st.Form, st.TareG, st.Sealed, st.Used, st.Dry, pathID(r)),
 		s.store.Exec(`UPDATE spools SET form = ? WHERE state_id = ?`, st.Form, pathID(r)))
 	if err != nil {
 		failErr(w, err)

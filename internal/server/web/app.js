@@ -58,7 +58,7 @@ function stockSummary(rows, states) {
 
 async function inventory() {
   const [spools, states, st] = await Promise.all([api('GET', 'spools' + (invFilter.archived ? '?archived=1' : '')), api('GET', 'states'), api('GET', 'settings')]);
-  const flags = s => (s.unscanned ? ' <span class="badge">not scanned</span>' : '') + (s.empty ? ' <span class="badge warn">empty</span>' : '') + (s.needs_dry ? ' <span class="badge warn" title="Open longer than the drying limit">needs drying</span>' : '');
+  const flags = s => (s.unscanned ? ' <span class="badge">not scanned</span>' : '') + (s.empty ? ' <span class="badge warn">empty</span>' : '') + (s.needs_dry ? ' <span class="badge warn" title="Has taken up enough moisture to be due for drying">needs drying</span>' : '');
   const q = invFilter.q.toLowerCase();
   const rows = spools.filter(s => (!invFilter.form || s.form === invFilter.form) && (invFilter.archived !== 'used' || s.empty) &&
     (!q || `${s.detail} ${s.color_name} ${s.location} ${s.note}`.toLowerCase().includes(q)));
@@ -125,6 +125,7 @@ async function spoolDialog(id) {
       <dt>Cost</dt><dd>${s.cost_cents == null ? '<span class="muted">not known</span>' : `${esc(money(s.cost_cents))} new${s.value_cents == null ? '' : `, ${esc(money(s.value_cents))} of filament left`}`}</dd>
       <dt>Print temps</dt><dd>nozzle ${s.hotend_min_c}–${s.hotend_max_c} °C, bed ${s.bed_temp_c} °C</dd>
       <dt>Drying</dt><dd>${s.dry_temp_c} °C for ${s.dry_hours} h${s.dried_at ? ` · last dried ${esc(new Date(s.dried_at).toLocaleDateString())}` : ''}${s.opened_at ? ` · opened ${esc(new Date(s.opened_at).toLocaleDateString())}` : ''}${s.needs_dry ? ' <span class="badge warn">needs drying</span>' : ''}</dd>
+      ${s.damp_pct == null ? '' : `<dt>Moisture</dt><dd><span title="Counted from when it was opened or last dried: time in room air in full, time in the printer by the humidity there, time in a kept-dry state not at all. The limit is for ${esc(s.damp_class)}.">${Math.min(s.damp_pct, 999)}% of the way to needing drying</span> <span class="muted">· ${s.damp_rate === 0 ? 'not adding to it where it is now' : s.damp_rate === 1 ? 'adding to it as room air does' : `adding to it at ${Math.round(s.damp_rate * 100)}% of the speed of room air`}</span></dd>`}
       <dt>Made</dt><dd>${esc(s.produced_at) || '—'}</dd>
       <dt>Tag</dt><dd class="muted">${esc(s.material_id)} ${esc(s.variant_id)} · #${esc(s.color_hex)} · ${esc(s.tray_uid.slice(0, 12))}…</dd>
     </dl>
@@ -655,10 +656,11 @@ async function settings() {
       <td><input data-f="tare_g" type="number" min="0" value="${esc(t.tare_g)}" style="width:90px"></td>
       <td><input data-f="sealed" type="checkbox" ${t.sealed ? 'checked' : ''}></td>
       <td><input data-f="used" type="checkbox" ${t.used ? 'checked' : ''}></td>
+      <td><input data-f="dry" type="checkbox" ${t.dry ? 'checked' : ''}></td>
       <td><button data-save>${t.id ? 'Save' : 'Add'}</button> ${t.id ? '<button class="danger" data-rm>Delete</button>' : ''}</td></tr>`;
   main.innerHTML = `<div class="panel"><h2>Roll states</h2>
-    <p class="muted">The conditions a roll can be in when it goes on the scale. The station offers them on its knob, and each has its own empty weight: everything on the scale that is not filament (spool or core, bag, desiccant, wrapping). Weigh each one empty on your station. An unopened state counts the roll as full and ignores the scale. A roll that comes back from the printer lighter than before is moved to the first part-used state in the list; a roll received in a shipment gets the first unopened state for its kind.</p>
-    <table><thead><tr><th>Name</th><th>Kind</th><th>Empty weight (g)</th><th>Unopened</th><th>Part-used</th><th></th></tr></thead>
+    <p class="muted">The conditions a roll can be in when it goes on the scale. The station offers them on its knob, and each has its own empty weight: everything on the scale that is not filament (spool or core, bag, desiccant, wrapping). Weigh each one empty on your station. An unopened state counts the roll as full and ignores the scale. A roll that comes back from the printer lighter than before is moved to the first part-used state in the list; a roll received in a shipment gets the first unopened state for its kind. Time in a kept-dry state, such as a vacuum bag with desiccant, does not count towards needing drying.</p>
+    <table><thead><tr><th>Name</th><th>Kind</th><th>Empty weight (g)</th><th>Unopened</th><th>Part-used</th><th title="Keeps moisture out, as a vacuum bag with desiccant does: time in it does not count towards drying">Kept dry</th><th></th></tr></thead>
     <tbody>${states.map(stateRow).join('')}${stateRow({ name: '', form: 'spool', tare_g: 250, sealed: false })}</tbody></table></div>
     <div class="panel"><h2>Empty weights for rolls with no state</h2>
     <p class="muted">Used only for a roll that has no state set. A single roll can also be given its own empty weight from its detail view.</p>
@@ -671,7 +673,7 @@ async function settings() {
     <div class="row">
       <label title="A weighed roll with this little filament left is offered for archiving">Count as empty at or below (g) <input id="g-empty" type="number" min="0" value="${st.empty_below_g}" style="width:90px"></label>
       <label title="Goes up when an empty spool is archived, down when a refill is loaded onto one">Empty spools on hand <input id="g-spools" type="number" min="0" value="${st.empty_spools}" style="width:90px"></label>
-      <label title="An open roll of PETG, TPU, nylon and the like is flagged this long after it was opened or last dried; 0 turns it off">Flag for drying after (days) <input id="g-dry" type="number" min="0" value="${st.dry_days}" style="width:90px"></label>
+      <label title="How long PETG may sit in room air after it was opened or last dried. Other filaments scale from it: nylon and PVA a fifteenth, TPU and PC a quarter, ABS and ASA one and a half times, PLA three times. Time in an unopened or kept-dry state does not count, and time in the printer counts by the humidity there. 0 turns it off">Flag PETG for drying after (days in room air) <input id="g-dry" type="number" min="0" value="${st.dry_days}" style="width:90px"></label>
       <button class="primary" id="g-save">Save</button>
     </div></div>
     <div class="panel"><h2>Printer link</h2>
@@ -711,7 +713,7 @@ async function settings() {
   main.querySelectorAll('tr[data-state]').forEach(tr => {
     const id = tr.dataset.state, f = n => tr.querySelector(`[data-f="${n}"]`);
     tr.querySelector('[data-save]').onclick = guard(async () => {
-      const body = { name: f('name').value, form: f('form').value, tare_g: Number(f('tare_g').value), sealed: f('sealed').checked, used: f('used').checked };
+      const body = { name: f('name').value, form: f('form').value, tare_g: Number(f('tare_g').value), sealed: f('sealed').checked, used: f('used').checked, dry: f('dry').checked };
       await api(id ? 'PUT' : 'POST', 'states' + (id ? '/' + id : ''), body); toast('Saved'); settings();
     });
     const rm = tr.querySelector('[data-rm]');

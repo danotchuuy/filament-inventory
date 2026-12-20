@@ -11,41 +11,6 @@ import (
 	"time"
 )
 
-// ---- drying ----
-
-// Materials that take up enough moisture from the air to print badly.
-var thirsty = []string{"PA", "PPA", "PPS", "PC", "PVA", "BVOH", "TPU", "PETG", "PET", "ABS", "ASA"}
-
-func moistureSensitive(material, detail string) bool {
-	for _, name := range []string{material, detail} {
-		name = strings.ToUpper(name)
-		for _, m := range thirsty {
-			if name == m || strings.HasPrefix(name, m+" ") || strings.HasPrefix(name, m+"-") || (m == "PA" && strings.HasPrefix(name, "PA")) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// needsDry reports whether an open roll of a moisture-sensitive material
-// has gone longer than the limit since it was opened or last dried.
-func needsDry(p *Spool, days int) bool {
-	if p.Archived || p.Sealed || days <= 0 || !moistureSensitive(p.Material, p.Detail) {
-		return false
-	}
-	var since time.Time
-	for _, at := range []*string{p.OpenedAt, p.DriedAt} {
-		if at == nil {
-			continue
-		}
-		if t, err := time.Parse(time.RFC3339, *at); err == nil && t.After(since) {
-			since = t
-		}
-	}
-	return !since.IsZero() && time.Since(since) > time.Duration(days)*24*time.Hour
-}
-
 // ---- taking rolls out and putting empties away ----
 
 // checkOut marks a roll as gone to the printer and frees its rack slot.
@@ -343,4 +308,5 @@ func (s *Server) Background() {
 	if st, err := s.store.Settings(); err == nil {
 		s.printer.restart(st)
 	}
+	go s.dampLoop()
 }

@@ -135,25 +135,21 @@ func TestReorderAndUsage(t *testing.T) {
 }
 
 func TestDrying(t *testing.T) {
-	ago := func(days int) *string {
-		s := time.Now().Add(-time.Duration(days) * 24 * time.Hour).UTC().Format(time.RFC3339)
-		return &s
-	}
 	for _, tc := range []struct {
-		name string
-		sp   Spool
-		want bool
+		material, detail, class string
 	}{
-		{"PETG open 40 days", Spool{Material: "PETG", Detail: "PETG HF", OpenedAt: ago(40)}, true},
-		{"PETG dried last week", Spool{Material: "PETG", OpenedAt: ago(40), DriedAt: ago(7)}, false},
-		{"PLA open 40 days", Spool{Material: "PLA", Detail: "PLA Basic", OpenedAt: ago(40)}, false},
-		{"PLA-CF is still PLA", Spool{Material: "PLA", Detail: "PLA-CF", OpenedAt: ago(40)}, false},
-		{"PA6-CF", Spool{Material: "PA6-CF", OpenedAt: ago(40)}, true},
-		{"sealed TPU", Spool{Material: "TPU", Sealed: true, OpenedAt: ago(40)}, false},
-		{"TPU never seen open", Spool{Material: "TPU"}, false},
+		{"PETG", "PETG HF", "PETG"}, {"PLA", "PLA Basic", "PLA and others"}, {"PLA", "PLA-CF", "PLA and others"},
+		{"PA6-CF", "", "nylon, PVA"}, {"PA", "PAHT-CF", "nylon, PVA"}, {"TPU", "TPU for AMS", "TPU, PC"},
+		{"PC", "PC FR", "TPU, PC"}, {"PCTG", "", "PLA and others"}, {"ABS", "ABS-GF", "ABS, ASA"}, {"", "", "PLA and others"},
 	} {
-		if got := needsDry(&tc.sp, 30); got != tc.want {
-			t.Errorf("%s: needsDry = %v", tc.name, got)
+		if got := dampClassOf(tc.material, tc.detail).Name; got != tc.class {
+			t.Errorf("%s / %s: class %q, want %q", tc.material, tc.detail, got, tc.class)
+		}
+	}
+	// PETG gains nothing at 20% humidity or below, and as in room air at 50%.
+	for h, want := range map[float64]float64{10: 0, 20: 0, 35: 0.5, 50: 1, 95: 2} {
+		if got := dampPETG.rate(h); got != want {
+			t.Errorf("PETG at %v%%: rate %v, want %v", h, got, want)
 		}
 	}
 	c := newClient(t)
@@ -165,6 +161,99 @@ func TestDrying(t *testing.T) {
 	c.do("PATCH", "/api/spools/"+itoa(a.Spool.ID), map[string]any{"dried": true}, &sp)
 	if sp.DriedAt == nil {
 		t.Errorf("dried date not set")
+	}
+}
+
+// A roll's moisture count runs in room air, stops in a bag, runs by the
+// humidity in the printer's filament unit, and is cleared by drying.
+func TestMoisture(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, "", "test")
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() { ts.Close(); store.Close() })
+	c := client{t, ts.URL}
+	var res ScanResult
+	c.do("POST", "/api/sim/scan", map[string]any{"tray_uid": uidA, "material": "PETG", "detail": "PETG HF", "nominal_g": 1000, "gross_g": 1250}, &res)
+	id := res.Spool.ID
+	roll := func() Spool {
+		t.Helper()
+		var sp Spool
+		c.do("PATCH", "/api/spools/"+itoa(id), map[string]any{}, &sp)
+		return sp
+	}
+	at := time.Now()
+	step := func(days float64, zones ...PrinterZone) Spool {
+		t.Helper()
+		at = at.Add(time.Duration(days * 24 * float64(time.Hour)))
+		if err := srv.dampStep(at, zones); err != nil {
+			t.Fatal(err)
+		}
+		return roll()
+	}
+	near := func(got, want float64) bool { return got > want-0.5 && got < want+0.5 }
+	if sp := roll(); sp.DampClass != "PETG" || sp.DampPct == nil || *sp.DampPct != 0 {
+		t.Fatalf("new roll: class %q, %v", sp.DampClass, sp.DampPct)
+	}
+	step(0) // first look
+	// Twenty days on an open rack.
+	if sp := step(20); !near(sp.DampH, 480) || sp.NeedsDry || *sp.DampPct != 66 {
+		t.Errorf("20 days open: %v h, %d%%, due %v", sp.DampH, *sp.DampPct, sp.NeedsDry)
+	}
+	// A year in a vacuum bag adds nothing.
+	c.do("PATCH", "/api/spools/"+itoa(id), map[string]any{"state_id": stateID(t, c, "Partial spool, aftermarket bag")}, nil)
+	if sp := step(365); !sp.KeptDry || !near(sp.DampH, 480) || sp.DampRate != 0 {
+		t.Errorf("a year in a bag: kept dry %v, %v h, rate %v", sp.KeptDry, sp.DampH, sp.DampRate)
+	}
+	// In the printer the bag is off: ten days at 35%% counts as five.
+	if _, err := srv.applyTrays(map[string]string{strings.ToUpper(uidA): "AMS 1 / Slot 2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pct := func(v float64) *float64 { return &v }
+	zone := PrinterZone{Slots: []string{"AMS 1 / Slot 1", "AMS 1 / Slot 2"}, HumidityPct: pct(35)}
+	step(0, zone)
+	if sp := step(10, zone); !near(sp.DampH, 600) || sp.DampRate != 0.5 {
+		t.Errorf("10 days at 35%%: %v h, rate %v", sp.DampH, sp.DampRate)
+	}
+	// Ten days at 18%% adds nothing; ten more at 50%% tip it over 30 days.
+	zone.HumidityPct = pct(18)
+	step(0, zone)
+	if sp := step(10, zone); !near(sp.DampH, 600) || sp.NeedsDry {
+		t.Errorf("10 days at 18%%: %v h, due %v", sp.DampH, sp.NeedsDry)
+	}
+	zone.HumidityPct = pct(50)
+	step(0, zone)
+	if sp := step(10, zone); !near(sp.DampH, 840) || !sp.NeedsDry {
+		t.Errorf("10 more at 50%%: %v h, due %v", sp.DampH, sp.NeedsDry)
+	}
+	// With no reading for its slot it counts as room air.
+	if sp := step(1); !near(sp.DampH, 864) {
+		t.Errorf("no reading: %v h", sp.DampH)
+	}
+	// A drying run in the unit: half the tag's eight hours clears half
+	// the count, the rest clears it and marks the roll dried.
+	zone.Drying = true
+	step(0, zone)
+	for i := 0; i < 8; i++ {
+		step(0.5/24, zone)
+	}
+	if sp := roll(); !near(sp.DampH, 360) || sp.DriedAt != nil {
+		t.Errorf("half a drying run: %v h, dried %v", sp.DampH, sp.DriedAt)
+	}
+	for i := 0; i < 8; i++ {
+		step(0.5/24, zone)
+	}
+	if sp := roll(); sp.DampH != 0 || sp.DriedAt == nil || sp.NeedsDry {
+		t.Errorf("a full drying run: %v h, dried %v, due %v", sp.DampH, sp.DriedAt, sp.NeedsDry)
+	}
+	// Marking it dried by hand clears the count too.
+	zone.Drying = false
+	step(5)
+	c.do("PATCH", "/api/spools/"+itoa(id), map[string]any{"dried": true}, nil)
+	if sp := roll(); sp.DampH != 0 {
+		t.Errorf("dried by hand: %v h", sp.DampH)
 	}
 }
 

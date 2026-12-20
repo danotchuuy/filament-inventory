@@ -205,6 +205,11 @@ type Spool struct {
 	DriedAt       *string `json:"dried_at"`
 	OpenedAt      *string `json:"opened_at"` // when it was first seen out of its wrapping
 	ArchivedAt    *string `json:"archived_at"`
+	// Moisture taken up since the roll was opened or last dried, as hours
+	// in room air or the equal of it; see damp.go.
+	DampH    float64 `json:"damp_h"`
+	DampAt   *string `json:"-"`         // when the count was last moved on
+	DampRate float64 `json:"damp_rate"` // how fast it was running then, room air being 1
 
 	// Derived on read.
 	State      string `json:"state"`  // the state's name
@@ -220,7 +225,10 @@ type Spool struct {
 	Location   string `json:"location"`
 	ValueCents *int   `json:"value_cents"` // cost of the filament still on the roll
 	Empty      bool   `json:"empty"`       // weighed and next to nothing left
-	NeedsDry   bool   `json:"needs_dry"`   // moisture-sensitive and open longer than the limit
+	NeedsDry   bool   `json:"needs_dry"`   // has taken up enough moisture to be due for drying
+	KeptDry    bool   `json:"kept_dry"`    // its state keeps moisture out, as a vacuum bag with desiccant does
+	DampPct    *int   `json:"damp_pct"`    // how far towards needing drying; nil when the flag is off or the roll is unopened
+	DampClass  string `json:"damp_class"`  // the family of materials its limit comes from
 }
 
 type Store struct {
@@ -272,6 +280,10 @@ func Open(path string) (*Store, error) {
 		{"spools", "dried_at TEXT"},
 		{"spools", "opened_at TEXT"},
 		{"spools", "archived_at TEXT"},
+		{"spools", "damp_h REAL NOT NULL DEFAULT 0"},
+		{"spools", "damp_at TEXT"},
+		{"spools", "damp_rate REAL NOT NULL DEFAULT 1"},
+		{"states", "dry INTEGER NOT NULL DEFAULT 0"},
 		{"weighings", "net_g INTEGER"},
 		{"prints", "source TEXT NOT NULL DEFAULT ''"},
 		{"prints", "plate INTEGER NOT NULL DEFAULT 0"},
@@ -290,6 +302,13 @@ func Open(path string) (*Store, error) {
 		if _, err := db.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1]); err != nil {
 			db.Close()
 			return nil, err
+		}
+		if c[0] == "states" && name == "dry" {
+			// The bag states hold a roll with desiccant.
+			if _, err := db.Exec(`UPDATE states SET dry = 1 WHERE sealed = 0 AND LOWER(name) LIKE '%bag%'`); err != nil {
+				db.Close()
+				return nil, err
+			}
 		}
 		if c[0] == "spools" && name == "archived_at" {
 			// Rolls archived before the date was kept: the last change
@@ -442,7 +461,8 @@ const spoolSelect = `SELECT p.id, p.tray_uid, p.tag_uid, p.material, p.detail, p
   p.bed_temp_c, p.hotend_min_c, p.hotend_max_c, p.produced_at, p.form, p.tare_override_g, p.gross_g,
   p.weighed_at, p.note, p.archived, p.created_at, p.updated_at, p.cost_cents, p.order_item_id, p.unscanned,
   p.in_printer, p.printer_slot, p.dried_at, p.opened_at, p.est_used_g, p.archived_at,
-  s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos, st.id, st.name, st.tare_g, st.sealed
+  p.damp_h, p.damp_at, p.damp_rate,
+  s.id, r.id, r.kind, r.name, s.side, s.row_no, s.pos, st.id, st.name, st.tare_g, st.sealed, st.dry
   FROM spools p LEFT JOIN slots s ON s.id = p.slot_id LEFT JOIN racks r ON r.id = s.rack_id
   LEFT JOIN states st ON st.id = p.state_id `
 
@@ -461,14 +481,14 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 	for rows.Next() {
 		var p Spool
 		var tare, gross, slotID, rackID, row, pos, cost, item, stateID, stateTare sql.NullInt64
-		var weighed, rack, rackKind, side, stateName, dried, opened, archivedAt sql.NullString
-		var sealed sql.NullBool
+		var weighed, rack, rackKind, side, stateName, dried, opened, archivedAt, dampAt sql.NullString
+		var sealed, keptDry sql.NullBool
 		if err := rows.Scan(&p.ID, &p.TrayUID, &p.TagUID, &p.Material, &p.Detail, &p.MaterialID, &p.VariantID,
 			&p.ColorHex, &p.Color2Hex, &p.ColorName, &p.NominalG, &p.DiameterMM, &p.LengthM, &p.DryTempC, &p.DryHours,
 			&p.BedTempC, &p.HotendMinC, &p.HotendMaxC, &p.ProducedAt, &p.Form, &tare, &gross,
 			&weighed, &p.Note, &p.Archived, &p.CreatedAt, &p.UpdatedAt, &cost, &item, &p.Unscanned,
-			&p.InPrinter, &p.PrinterSlot, &dried, &opened, &p.EstUsedG, &archivedAt,
-			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos, &stateID, &stateName, &stateTare, &sealed); err != nil {
+			&p.InPrinter, &p.PrinterSlot, &dried, &opened, &p.EstUsedG, &archivedAt, &p.DampH, &dampAt, &p.DampRate,
+			&slotID, &rackID, &rackKind, &rack, &side, &row, &pos, &stateID, &stateName, &stateTare, &sealed, &keptDry); err != nil {
 			return nil, err
 		}
 		p.TareG = st.TareSpoolG
@@ -477,6 +497,7 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 		}
 		if stateID.Valid {
 			p.StateID, p.State, p.Sealed, p.TareG = &stateID.Int64, stateName.String, sealed.Bool, int(stateTare.Int64)
+			p.KeptDry = keptDry.Bool
 		}
 		if tare.Valid {
 			n := int(tare.Int64)
@@ -538,7 +559,15 @@ func (s *Store) Spools(where string, args ...any) ([]Spool, error) {
 			p.OpenedAt = &opened.String
 		}
 		p.Empty = !p.Sealed && p.GrossG != nil && *p.RemainingG <= st.EmptyBelowG
-		p.NeedsDry = needsDry(&p, st.DryDays)
+		if dampAt.Valid {
+			p.DampAt = &dampAt.String
+		}
+		class := dampClassOf(p.Material, p.Detail)
+		p.DampClass, p.NeedsDry = class.Name, needsDry(&p, st.DryDays)
+		if limit := class.limitH(st.DryDays); limit > 0 && !p.Sealed && !p.Archived {
+			pct := int(p.DampH * 100 / limit)
+			p.DampPct = &pct
+		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
