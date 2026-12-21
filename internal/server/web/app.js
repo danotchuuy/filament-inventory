@@ -214,19 +214,57 @@ let findState = { key: '', grams: '' };
 async function find() {
   const fils = await api('GET', 'filaments');
   const key = f => f.detail + '|' + f.color_hex;
-  main.innerHTML = `<div class="panel"><h2>Do I have enough?</h2>
+  // Types to search across every colour: the materials, then the product lines.
+  const count = {}, bump = t => { if (t) count[t] = (count[t] || 0) + 1; };
+  fils.forEach(f => { bump(f.material); if (f.detail !== f.material) bump(f.detail); });
+  const mats = [...new Set(fils.map(f => f.material).filter(Boolean))].sort();
+  const lines = [...new Set(fils.map(f => f.detail).filter(d => d && !mats.includes(d)))].sort();
+  const typeOpt = t => `<option value="type:${esc(t)}">Any ${esc(t)} (${count[t]} colour${count[t] === 1 ? '' : 's'})</option>`;
+  main.innerHTML = `<div class="panel"><h2>Find filament</h2>
     ${fils.length ? `<div class="row">
-      <label>Filament <select id="f-fil">${fils.map(f => `<option value="${esc(key(f))}">${esc(f.detail)} — ${esc(f.color_name)} (#${esc(f.color_hex.slice(0, 6))}), ${f.total_g} g weighed</option>`).join('')}</select></label>
+      <label>Filament <select id="f-fil">
+        <optgroup label="Any colour of a type">${mats.map(typeOpt).join('')}${lines.map(typeOpt).join('')}</optgroup>
+        <optgroup label="One filament">${fils.map(f => `<option value="${esc(key(f))}">${esc(f.detail)} — ${esc(f.color_name)} (#${esc(f.color_hex.slice(0, 6))}), ${f.total_g} g weighed</option>`).join('')}</optgroup>
+      </select></label>
       <label>Needed (g) <input id="f-g" type="number" min="1" style="width:110px" value="${esc(findState.grams)}" placeholder="from slicer"></label>
-      <button class="primary" id="f-go">Check</button></div>
+      <button class="primary" id="f-go">Find</button></div>
+    <p class="muted" id="f-hint"></p>
     <div id="f-out"></div>` : '<div class="empty">No filament in stock yet.</div>'}</div>`;
   if (!fils.length) return;
-  if (fils.some(f => key(f) === findState.key)) $('#f-fil').value = findState.key;
+  if ([...$('#f-fil').options].some(o => o.value === findState.key)) $('#f-fil').value = findState.key;
+  const isType = () => $('#f-fil').value.startsWith('type:');
+  const hint = () => { $('#f-hint').textContent = isType()
+    ? 'Suggests a roll of that type in any colour. Leave the grams empty to see every roll of the type.'
+    : 'Checks one filament against the grams the slicer reports.'; };
+  hint();
   const list = (title, l) => l.length ? `<h3>${title}</h3><table>${l.map(s =>
     `<tr class="click" data-id="${s.id}"><td>${sw(s)}<span class="badge">${esc(s.form)}</span></td><td class="num">${grams(s)}</td><td>${where(s)}</td></tr>`).join('')}</table>` : '';
+  const named = s => `${sw(s)}${esc(s.detail)} — ${esc(s.color_name || 'no colour name')}`;
+  const why = s => [s.needs_dry && '<span class="badge warn">needs drying</span>', s.in_printer && '<span class="badge">in the printer</span>',
+    s.form === 'refill' && '<span class="badge">refill</span>', s.sealed ? '<span class="badge">unopened</span>' : '<span class="badge">opened</span>'].filter(Boolean).join(' ');
+  const typeList = (title, l) => l.length ? `<h3>${title}</h3><table>${l.map(s =>
+    `<tr class="click" data-id="${s.id}"><td>${named(s)}</td><td>${why(s)}</td><td class="num">${grams(s)}</td><td>${where(s)}</td></tr>`).join('')}</table>` : '';
+  const clicks = () => $('#f-out').querySelectorAll('tr.click').forEach(tr => tr.onclick = () => spoolDialog(tr.dataset.id));
+  const goType = async (type, g) => {
+    const r = await api('GET', `find?type=${encodeURIComponent(type)}&grams=${g}`);
+    const best = r.fits[0], need = g ? `${g} g` : 'filament';
+    const at = best && (best.location || 'no assigned place');
+    const v = {
+      yes: ['yes', best && `Use ${best.detail} ${best.color_name} at ${at} (${best.remaining_g} g left).`],
+      damp: ['mid', best && `${best.detail} ${best.color_name} at ${at} holds enough, but is due for drying first.`],
+      split: ['mid', `No single ${type} roll has ${need}: ${r.total_g} g in total across ${r.short.length} roll${r.short.length === 1 ? '' : 's'}.`],
+      unknown: ['mid', `Can't tell: the only ${type} rolls that might do have not been weighed.`],
+      no: ['no', `No ${type} in stock.`],
+    }[r.verdict];
+    $('#f-out').innerHTML = `<div class="verdict ${v[0]}">${esc(v[1])}</div>` +
+      typeList(g ? 'Rolls that fit, best first' : `Every ${esc(type)} roll, best first`, r.fits) +
+      typeList('Rolls without enough', r.short) + typeList('Not weighed yet', r.unweighed);
+    clicks();
+  };
   const go = guard(async () => {
     findState = { key: $('#f-fil').value, grams: $('#f-g').value };
     const g = Number(findState.grams);
+    if (isType()) return goType(findState.key.slice(5), g > 0 ? Math.round(g) : 0);
     if (!(g > 0)) return toast('Enter the grams the slicer reports');
     const [detail, color] = findState.key.split('|');
     const r = await api('GET', `find?detail=${encodeURIComponent(detail)}&color=${color}&grams=${g}`);
@@ -241,11 +279,12 @@ async function find() {
     $('#f-out').innerHTML = `<div class="verdict ${v[0]}">${esc(v[1])}</div>` +
       list('Spools with enough', r.enough) + list('Spools without enough', r.short) +
       list('Refills', r.refills) + list('Not weighed yet', r.unweighed);
-    $('#f-out').querySelectorAll('tr.click').forEach(tr => tr.onclick = () => spoolDialog(tr.dataset.id));
+    clicks();
   });
+  $('#f-fil').onchange = () => { hint(); $('#f-out').innerHTML = ''; if (isType()) go(); };
   $('#f-go').onclick = go;
   $('#f-g').onkeydown = e => { if (e.key === 'Enter') go(); };
-  if (findState.grams) go();
+  if (findState.grams || isType()) go();
 }
 
 // ---------- check a MakerWorld model ----------

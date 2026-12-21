@@ -133,6 +133,25 @@ func TestScanFlow(t *testing.T) {
 		t.Errorf("find 5000: %+v", f)
 	}
 
+	// By type alone: any colour counts. A (400 g, opened) and B (450 g) are
+	// spools; C is a refill and comes after them however full it is.
+	byType := func(q string) (out TypeFind) {
+		c.do("GET", "/api/find?"+q, nil, &out)
+		return
+	}
+	if f := byType("type=PLA&grams=420"); f.Verdict != "yes" || len(f.Fits) != 2 || f.Fits[0].TrayUID != uidB || f.Fits[1].TrayUID != uidC || len(f.Short) != 1 {
+		t.Errorf("type PLA 420: %s, %d fit, %d short", f.Verdict, len(f.Fits), len(f.Short))
+	}
+	if f := byType("type=pla+basic"); f.Verdict != "yes" || len(f.Fits) != 3 || f.Fits[0].TrayUID != uidA || f.TotalG != 1850 {
+		t.Errorf("type PLA Basic, no grams: %s, %d fit, %d g", f.Verdict, len(f.Fits), f.TotalG)
+	}
+	if f := byType("type=PLA&grams=5000"); f.Verdict != "split" || len(f.Fits) != 0 {
+		t.Errorf("type PLA 5000: %s", f.Verdict)
+	}
+	if f := byType("type=PETG&grams=10"); f.Verdict != "no" {
+		t.Errorf("type PETG: %s", f.Verdict)
+	}
+
 	// Loading the refill onto a spool moves it to the spool rack and
 	// switches it to the spool's empty weight.
 	var sp Spool

@@ -937,6 +937,7 @@ func (s *Server) handleDeleteRack(w http.ResponseWriter, r *http.Request) {
 // ---- finding filament ----
 
 type Filament struct {
+	Material  string `json:"material"`
 	Detail    string `json:"detail"`
 	ColorHex  string `json:"color_hex"`
 	ColorName string `json:"color_name"`
@@ -957,7 +958,7 @@ func (s *Server) handleFilaments(w http.ResponseWriter, r *http.Request) {
 		k := strings.ToLower(sp.Detail) + "|" + sp.ColorHex
 		f := idx[k]
 		if f == nil {
-			f = &Filament{Detail: sp.Detail, ColorHex: sp.ColorHex, ColorName: sp.ColorName}
+			f = &Filament{Material: sp.Material, Detail: sp.Detail, ColorHex: sp.ColorHex, ColorName: sp.ColorName}
 			idx[k] = f
 			out = append(out, f)
 		}
@@ -981,6 +982,10 @@ func (s *Server) handleFind(w http.ResponseWriter, r *http.Request) {
 	all, err := s.store.Spools(`WHERE p.archived = 0`)
 	if err != nil {
 		failErr(w, err)
+		return
+	}
+	if typ := strings.TrimSpace(q.Get("type")); typ != "" {
+		writeJSON(w, http.StatusOK, findByType(all, typ, grams))
 		return
 	}
 	enough, short, refills, unweighed := []Spool{}, []Spool{}, []Spool{}, []Spool{}

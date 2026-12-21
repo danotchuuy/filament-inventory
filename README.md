@@ -39,7 +39,7 @@ To publish a release, bump `VERSION`, commit, and run `scripts/release-image.sh`
 
 1. On **Racks**, add a rack for spools (name, sides such as `A, B`, rows, slots per row) and one for refills.
 2. On **Station**, use **Simulate a scan**. A new 1 kg spool on a 250 g reusable spool reads about 1250 g; a new refill reads about 1035 g.
-3. On **Find filament**, pick the filament and enter the grams from the slicer.
+3. On **Find filament**, pick the filament and enter the grams from the slicer. Or pick a type ("Any PETG", "Any PLA Matte") to be shown a roll of it in any colour: rolls with enough come best first, a dry roll before one due for drying, then one already in the printer, a spool before a bare refill, an opened roll before a wrapped one, and the emptiest that still covers the job. Without grams it lists every roll of the type.
 
 Simulated scans take the same code path as real ones.
 
